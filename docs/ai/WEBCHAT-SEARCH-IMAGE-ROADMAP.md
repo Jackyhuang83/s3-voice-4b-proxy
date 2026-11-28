@@ -1,0 +1,30 @@
+# GDGS WebChat 网络搜索 + 图片输入：成熟接口复用计划（2026-11-29）
+
+**基线**：已线上成功验收的 UI v3：`release/s3-voice-ui-v3-20261128`，PR #52 已合并。**不修改生产 VPS、VoiceCore、Cloudflare、WebGateway、WebAuth 的设备通道或 4B 固件。**
+
+## 用户本期需求（锁定）
+1. 模型能查询**实时新闻**。优先调用模型供应商已经提供的官方**服务端联网搜索工具**，不得自研搜索引擎/网页爬虫。仅对**经私人模型目录显式声明有工具能力**的模型启用联网；未知第三方代理网关绝不自动声称支持。
+2. 聊天输入区提供「添加图片」按钮，能选择照片/截图，看到本地预览、移除并随文字发送给**已验证支持图片输入的模型**。采用官方 Chat Completions `image_url` 数据 URL 或 Responses `input_image` 内容块，不自研视觉推理/上传存储服务。
+
+## 已核对成熟方案及证据
+- DeepSeek 官网：`https://api-docs.deepseek.com/guides/web_tools/`，2026-11-13 `deepseek-flash` 在 Chat Completions `tools:[{type:'deepseek_web_search'}]` 通过官方服务端搜索；如果开启思考模式搜索更慢/成本不一，由服务端决定是否搜索。官方文档 `https://api-docs.deepseek.com/guides/vision/` 确认 `image_url` Data URL 多模态，支持 JPEG/PNG/GIF/WebP。
+- OpenAI 官网：`https://developers.openai.com/api/docs/guides/tools-web-search.md`：Responses `tools:[{type:'web_search'}]` 是当前官方推荐路径；`https://developers.openai.com/api/docs/guides/images-vision.md`：Chat Completions 和 Responses 都支持输入图片。OpenAI 的搜索工具独立计费。
+- 本仓库现状：`tools/ai/webui_text.py` 当前仅代理 `/chat/completions` 文本 SSE，不传工具也只接受文本；`webui/app.js` 无附件 UI；现有 model catalog 仅 `id,label,model,base_url,api_key`。保留全部其余稳定功能。
+
+## 全阶段路线（100权重点，单一集中 PR，GDGS 轻量功能例外）
+| 阶段 | 阶段权重 | PR 数 | 交付及依赖 | 验收 |
+|---|---:|---:|---|---|
+| P0 官方/开源调研与基线 | 15% | 0（纳入本期单 PR） | 已有稳定版、provider API 官方源码/文档、许可、网关及成本路径核查 | 明确后端接口与限制；保留完整旧版供回退 |
+| P1 两种能力的最小适配 | 45% | 1（**集中一个 PR**） | P0 通过；在现有 WebChat 最小扩展 `web_search` 模型配置/选择开关和 Safari 本地图像选择，官方服务端搜索/视觉接口不重写 | 原有普通 GPT/DeepSeek 文本请求完全兼容；搜索仅显式 opt-in；图片字节上限/格式/owner auth 正确；UI 保留旧控件 |
+| P2 自动 CI 与安全隔离验收 | 25% | 0（在原 PR 内修） | P1；官方格式模拟、正反例、未授权、模型不支持、图片超限、SSE 出错、Safari 模拟浏览器布局 | GitHub P1 文本/安全、UI 回归、音频保持、特性测试全绿；不能把模拟声称为真实新闻 |
+| P3 稳定版发布及验收 | 15% | 0（原 PR 合并，VPS 只读预检及单次可逆更新） | P2；私人模型配置真实 endpoint 能力、计费确认、备份、源字节校验、Safari 真实图片/新闻验证 | 使用者真实联网新闻附来源、真实图片识别，生产文本/登录/语音不回归；可一键回退 |
+
+GDGS 原则上各阶段 2–3 PR；本期只有两个紧密耦合、同一个 WebChat SSE 的小功能，**为避免此前 PR 碎片化，本期经轻量例外集中在一个 PR**，CI 失败原 PR 修复，0 个旁支修复 PR。所有进度按上表验收证据计，而不是仅按代码行数。
+
+## 实施边界
+- **不自研**：网络爬虫、搜索索引、第三方搜索引擎、视觉识别、图片数据库、内容审核模型、WebVoice 编解码器。
+- **允许的最小接线**：现有 Chat Completions/Responses SSE 内容字段映射；私人模型 catalog 增加 `web_search` 枚举与 `vision` Boolean；浏览器内建 `input[type=file]`、FileReader/Canvas 生成兼容 data URL 并显示本地图片预览；仅一个当轮图片，最大压缩后 2MiB，禁止外部图片 URL 防 SSRF，服务器不持久化图片内容。
+- **模型能力必须显式配置**：无标记的旧 catalog 完全维持文字聊天；`web_search: "deepseek"` 仅用于支持 DeepSeek Web Tools 的 Chat Completions；`web_search: "openai_responses"` 仅用于 OpenAI Responses 支持的模型；`vision: true` 仅用于已经确定支持图像输入的模型。若第三方网关不支持工具，禁用标记，不增加自研代理。
+- **成本**：GPT Web Search 有搜索调用费用；无显式打开「联网」开关不发工具；图片走模型视觉 token 计费。查询不成功要明确错误，不伪造实时消息和引用。
+- **安全**：每轮最大请求限制、白名单 MIME+图片魔数+base64、Owner/Origin 校验保留、私密 API key 不到浏览器、跨站图片 URL 禁止、敏感信息不写日志。服务端只回传文本及已验证的可公开来源（需按官方格式），不能以 HTML 插入内容。
+- **发布和回退**：现有 4B/语音、Cloudflare、Caddy 和文本服务稳定字节备份；新功能应作为可逆的 UI+Chat Broker 变更，不允许直接在线写私人 API key；CI PASS 不等于 VPS/真实 Safari PASS。
