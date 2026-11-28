@@ -176,7 +176,7 @@ try {
     await page.locator("#imageFileInput").setInputFiles({
       name:"synthetic.png",mimeType:"image/png",
       buffer:Buffer.from(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO6pD1sAAAAASUVORK5CYII=",
+        "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGOsmH2ZgYGBiYGBgYGBAQAWlwHqdSfhyAAAAABJRU5ErkJggg==",
         "base64")
     });
     await page.locator("#imagePreview").waitFor({state:"visible"});
