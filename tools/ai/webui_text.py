@@ -5,6 +5,8 @@ No separate LLM, no ASR, no TTS, no public provider API key, no extra daemon.
 Only the owner can call this module via the P1-1 authenticated handler.
 """
 
+import base64
+import binascii
 import ipaddress
 import json
 import os
@@ -27,11 +29,13 @@ FILES = {
     "/webui/vendor/libopus/dist/index.js": ("vendor/libopus/dist/index.js", "text/javascript; charset=utf-8"),
     "/webui/vendor/libopus/dist/generated/libopus.generated.mjs": ("vendor/libopus/dist/generated/libopus.generated.mjs", "text/javascript; charset=utf-8"),
 }
-MAX_REQUEST_BYTES = 32768
+MAX_REQUEST_BYTES = 3 * 1024 * 1024  # single inline image
+MAX_TEXT_REQUEST_BYTES = 32768
+MAX_IMAGE_BYTES = 2 * 1024 * 1024
 MAX_HISTORY = 20
 MAX_CONTENT = 2000
 MAX_TOTAL_CONTENT = 24000
-MAX_OUTPUT_BYTES = 80000
+MAX_OUTPUT_BYTES = 512000  # bounded upstream search metadata
 # At most two simultaneous external API streams, minimizing surprise spend.
 SLOTS = threading.BoundedSemaphore(2)
 
@@ -75,9 +79,16 @@ def validate_catalog(items):
                 raise
         if identity in result:
             raise ValueError("duplicate model alias")
+        search_mode = obj.get("web_search", "off")
+        if search_mode not in ("off", "deepseek", "openai_responses"):
+            raise ValueError("unsupported official web search mode")
+        vision = obj.get("vision", False)
+        if type(vision) is not bool:
+            raise ValueError("vision capability must be boolean")
         result[identity] = {
             "id": identity, "label": label, "model": model,
-            "base_url": base.rstrip("/"), "api_key": key
+            "base_url": base.rstrip("/"), "api_key": key,
+            "web_search": search_mode, "vision": vision
         }
     return result
 
@@ -147,7 +158,9 @@ def visible_models(handler):
     if not handler.server.state.active(handler.cookie()):
         return handler.deny(401)
     handler.respond(200, {"models": [
-        {"id": model["id"], "label": model["label"]}
+        {"id": model["id"], "label": model["label"],
+         "web_search": model.get("web_search", "off") != "off",
+         "vision": model.get("vision", False)}
         for model in handler.server.cfg.models.values()
     ]})
 
