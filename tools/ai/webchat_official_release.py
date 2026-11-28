@@ -17,7 +17,7 @@ BASE = Path("/opt/s3-voice-webui")
 SRC = BASE / "src"
 PRIVATE = BASE / "private"
 MODELS = PRIVATE / "models.json"
-COMMIT = "afe09e7ca5b7ba29e169977b8cb7a460dbf1e5e8"
+COMMIT = "3a9555822b7a0af534dac621b3712563c5c96e51"
 REPO = "Jackyhuang83/s3-voice-4b-proxy"
 OLD_PUBLISH_COMMIT = "e11fa5c7dfa476ecb4497ed6372da1f3231744aa"
 OLD_PUBLISH_BLOB = "31a577588897629f71b07b58301fb67354f69db0"
@@ -31,7 +31,7 @@ NEW = {
     "webui/index.html": "78a073ea07956e58910211e4db2bd7121c7c0e18",
     "webui/app.css": "6b2faeccb5bcf2b3304d8c3a27d08bc091bf3744",
     "webui/app.js": "4397609ebc08187730523132d5376f6b746b19a7",
-    "tools/ai/webui_text.py": "96d30118bdf646eae83ef8f3453d6fa441cbc467",
+    "tools/ai/webui_text.py": "96e7af88b21023dacceef7d3a9c349226eb01e9a",
 }
 PNG = ("data:image/png;base64,"
        "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGOsmH2ZgYGB"
@@ -123,6 +123,10 @@ def capability(entry):
     model = entry.get("model", "")
     if url.scheme != "https" or url.port not in (None, 443):
         return None
+    if (url.hostname == "generativelanguage.googleapis.com" and
+            url.path.rstrip("/") == "/v1beta" and
+            isinstance(model, str) and model.startswith("gemini-")):
+        return "gemini_interactions"
     if url.hostname == "api.deepseek.com" and url.path.rstrip("/") in ("", "/v1") and model in ("deepseek-flash", "deepseek-chat"):
         return "deepseek"
     if (url.hostname == "api.openai.com" and url.path.rstrip("/") in ("", "/v1")
@@ -144,21 +148,35 @@ def parse_config(mod, raw):
 
 def live_canary(mod, model):
     # ONE small request per direct provider: image + hosted web-search together.
+    # Gemini official nonstream JSON retains final grounded url_citation blocks.
     message = {"role": "user", "content":
                "Search the web for a recent science news report, cite the source, "
                "and describe the attached tiny image in a few words."}
     url, payload, protocol = mod.build_official_request(model, [message], PNG, True)
-    payload["max_output_tokens" if protocol == "responses" else "max_tokens"] = 500
+    if protocol == "gemini":
+        payload["generation_config"]["max_output_tokens"] = 500
+        headers = {"x-goog-api-key": model["api_key"], "Api-Revision": "2026-05-20",
+                   "Content-Type": "application/json", "Accept": "application/json"}
+    else:
+        payload["max_output_tokens" if protocol == "responses" else "max_tokens"] = 500
+        headers = {"Authorization": "Bearer " + model["api_key"],
+                   "Content-Type": "application/json", "Accept": "text/event-stream"}
     req = urllib.request.Request(url,
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers={"Authorization": "Bearer " + model["api_key"],
-                 "Content-Type": "application/json", "Accept": "text/event-stream"},
-        method="POST")
+        headers=headers, method="POST")
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), mod.NoRedirect())
     text_seen = citation_seen = tool_seen = False
     total = 0
     try:
         with opener.open(req, timeout=85) as resp:
+            if protocol == "gemini":
+                if resp.status != 200 or "application/json" not in resp.headers.get("Content-Type", "").lower():
+                    return False
+                content = resp.read(500001)
+                if len(content) > 500000:
+                    return False
+                text, sources, searched = mod.parse_gemini_response(json.loads(content))
+                return bool(text.strip()) and bool(sources) and searched
             if resp.status != 200 or "text/event-stream" not in resp.headers.get("Content-Type", "").lower():
                 return False
             for line in resp:
