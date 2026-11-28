@@ -25,6 +25,10 @@ def config():
         {"id": "GPT", "label": "GPT", "model": "gpt-6.2-astra",
          "base_url": "https://api.openai.com/v1", "api_key": GPT_KEY,
          "web_search": "openai_responses", "vision": True},
+        {"id": "Gemini", "label": "Gemini", "model": "gemini-3.8-flash",
+         "base_url": "https://generativelanguage.googleapis.com/v1beta",
+         "api_key": "ci-only-gemini-api-key",
+         "web_search": "gemini_interactions", "vision": True},
     ])
 
 
@@ -78,6 +82,54 @@ class OfficialTools(unittest.TestCase):
         self.assertEqual([{"type": "web_search"}], payload["tools"])
         self.assertEqual("input_image", payload["input"][-1]["content"][1]["type"])
         self.assertEqual(IMG, payload["input"][-1]["content"][1]["image_url"])
+
+    def test_gemini_native_interactions_search_image_and_multiturn(self):
+        messages = [
+            {"role": "user", "content": "你好"},
+            {"role": "assistant", "content": "您好"},
+            {"role": "user", "content": "分析图片并搜索今天新闻"},
+        ]
+        model, cleaned, image, search = mod.check_messages({
+            "model": "Gemini", "messages": messages,
+            "image_data": IMG, "search": True}, config())
+        url, payload, protocol = mod.build_official_request(model, cleaned, image, search)
+        self.assertEqual("gemini", protocol)
+        self.assertEqual("https://generativelanguage.googleapis.com/v1beta/interactions", url)
+        self.assertEqual([{"type": "google_search"}], payload["tools"])
+        self.assertFalse(payload["store"])
+        self.assertNotIn("messages", payload)
+        self.assertEqual(["user_input", "model_output", "user_input"],
+                         [x["type"] for x in payload["input"]])
+        self.assertEqual("image/png", payload["input"][-1]["content"][1]["mime_type"])
+        self.assertEqual(IMG.split(",", 1)[1], payload["input"][-1]["content"][1]["data"])
+        _, plain, _ = mod.build_official_request(model, cleaned, None, False)
+        self.assertNotIn("tools", plain)
+
+    def test_gemini_official_citations_and_negative_responses(self):
+        official = {"status": "completed", "steps": [
+            {"type": "google_search_call", "arguments": {"queries": ["latest"]}},
+            {"type": "google_search_result", "result": []},
+            {"type": "thought", "summary": [{"type": "text", "text": "PRIVATE"}]},
+            {"type": "model_output", "content": [{
+                "type": "text", "text": "今日新闻",
+                "annotations": [
+                    {"type": "url_citation", "url": "https://news.example/1", "title": "新闻"},
+                    {"type": "url_citation", "url": "javascript:alert(1)", "title": "bad"}]}]}]}
+        answer, sources, called = mod.parse_gemini_response(official)
+        self.assertEqual("今日新闻", answer)
+        self.assertTrue(called)
+        self.assertEqual([{"url": "https://news.example/1", "title": "新闻"}], sources)
+        for invalid in ({"status": "failed"}, {"status": "completed", "steps": []}):
+            with self.assertRaises(ValueError):
+                mod.parse_gemini_response(invalid)
+
+    def test_gemini_grounding_rejects_nonofficial_gateway(self):
+        with self.assertRaises(ValueError):
+            mod.validate_catalog([{
+                "id": "Gemini", "label": "fake", "model": "gemini-3.8-flash",
+                "base_url": "https://thirdparty.example/v1",
+                "api_key": "ci-only-gemini-key",
+                "web_search": "gemini_interactions", "vision": True}])
 
     def test_vision_without_search_keeps_existing_chat_completion(self):
         model, messages, img, search = mod.check_messages(
