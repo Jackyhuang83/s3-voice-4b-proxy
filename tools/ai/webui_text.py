@@ -154,7 +154,7 @@ def serve_static(handler):
     handler.send_header("Referrer-Policy", "no-referrer")
     handler.send_header("Content-Security-Policy",
         "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; "
-        "connect-src 'self'; img-src 'self' data:; base-uri 'none'; "
+        "connect-src 'self'; img-src 'self' data:; frame-src 'self'; base-uri 'none'; "
         "form-action 'self'; object-src 'none'; frame-ancestors 'none'")
     handler.send_header("Content-Length", str(len(content)))
     handler.end_headers()
