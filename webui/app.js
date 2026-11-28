@@ -126,11 +126,15 @@
     const web = el("searchButton");
     const image = el("imageButton");
     if (web) {
-      web.hidden = !capability.web_search;
+      web.disabled = !capability.web_search;
+      web.title = capability.web_search ? "联网搜索（点击可关闭）" : "当前模型尚未启用官方联网工具";
       searchEnabled = Boolean(capability.web_search);
       web.setAttribute("aria-pressed", String(searchEnabled));
     }
-    if (image) image.hidden = !capability.vision;
+    if (image) {
+      image.disabled = !capability.vision;
+      image.title = capability.vision ? "添加图片" : "当前模型尚未启用视觉输入";
+    }
     if (!capability.vision) clearImage();
   }
 
