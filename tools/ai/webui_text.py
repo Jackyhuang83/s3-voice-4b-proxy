@@ -165,12 +165,44 @@ def visible_models(handler):
     ]})
 
 
+def checked_image_data(image_data):
+    """Reject URL fetching: accept only bounded inline JPEG, PNG or WebP."""
+    if not isinstance(image_data, str) or len(image_data) > 4 * MAX_IMAGE_BYTES // 3 + 64:
+        raise ValueError("invalid image size")
+    match = re.fullmatch(r"data:image/(jpeg|png|webp);base64,([A-Za-z0-9+/]+={0,2})", image_data)
+    if not match:
+        raise ValueError("invalid image data URL")
+    try:
+        image = base64.b64decode(match.group(2), validate=True)
+    except binascii.Error as exc:
+        raise ValueError("invalid image encoding") from exc
+    if not (12 <= len(image) <= MAX_IMAGE_BYTES):
+        raise ValueError("image exceeds 2MiB")
+    checks = {
+        "jpeg": image.startswith(b"\xff\xd8\xff"),
+        "png": image.startswith(b"\x89PNG\r\n\x1a\n"),
+        "webp": image.startswith(b"RIFF") and image[8:12] == b"WEBP",
+    }
+    if not checks[match.group(1)]:
+        raise ValueError("image MIME and header mismatch")
+    return image_data
+
+
 def check_messages(data, models):
     if not isinstance(data, dict):
         raise ValueError("invalid object")
     identity = data.get("model")
     if not isinstance(identity, str) or identity not in models:
         raise ValueError("unknown model")
+    model = models[identity]
+    search = data.get("search", False)
+    if type(search) is not bool or (search and model.get("web_search", "off") == "off"):
+        raise ValueError("web search not enabled for this model")
+    image_data = data.get("image_data")
+    if image_data is not None:
+        if model.get("vision") is not True:
+            raise ValueError("image input not enabled for this model")
+        image_data = checked_image_data(image_data)
     messages = data.get("messages")
     if not isinstance(messages, list) or not (1 <= len(messages) <= MAX_HISTORY):
         raise ValueError("invalid history length")
@@ -188,7 +220,86 @@ def check_messages(data, models):
         cleaned.append({"role": item["role"], "content": content})
     if cleaned[-1]["role"] != "user":
         raise ValueError("last message must be user")
-    return models[identity], cleaned
+    return model, cleaned, image_data, search
+
+
+def build_official_request(model, messages, image_data=None, search=False):
+    """Map to official provider formats. Server-side tools run at provider."""
+    mode = model.get("web_search", "off") if search else "off"
+    if mode == "openai_responses":
+        items = []
+        for index, message in enumerate(messages):
+            item = dict(message)
+            if image_data is not None and index == len(messages) - 1:
+                item["content"] = [
+                    {"type": "input_text", "text": message["content"]},
+                    {"type": "input_image", "image_url": image_data, "detail": "auto"}
+                ]
+            items.append(item)
+        return model["base_url"] + "/responses", {
+            "model": model["model"], "input": items,
+            "tools": [{"type": "web_search"}],
+            "stream": True, "max_output_tokens": 2048
+        }, "responses"
+    items = [dict(message) for message in messages]
+    if image_data is not None:
+        items[-1]["content"] = [
+            {"type": "text", "text": items[-1]["content"]},
+            {"type": "image_url", "image_url": {"url": image_data, "detail": "auto"}}
+        ]
+    request = {"model": model["model"], "messages": items,
+               "stream": True, "max_tokens": 1024}
+    if mode == "deepseek":
+        request["tools"] = [{"type": "deepseek_web_search"},
+                            {"type": "deepseek_read_url"}]
+        request["thinking"] = {"type": "disabled"}
+    return model["base_url"] + "/chat/completions", request, "chat"
+
+
+def safe_citation(annotation):
+    if not isinstance(annotation, dict):
+        return None
+    item = annotation.get("url_citation", annotation)
+    if not isinstance(item, dict):
+        return None
+    url = item.get("url", "")
+    if not isinstance(url, str) or len(url) > 2048:
+        return None
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+        return None
+    title = item.get("title", url)
+    if not isinstance(title, str):
+        title = url
+    return {"url": url, "title": title[:150]}
+
+
+def parse_official_event(event, protocol):
+    """Forward only final text and public citations, never tool internals."""
+    if protocol == "responses":
+        kind = event.get("type")
+        if kind == "response.output_text.delta":
+            return event.get("delta"), []
+        if kind == "response.output_text.annotation.added":
+            citation = safe_citation(event.get("annotation"))
+            return None, [citation] if citation else []
+        if kind in ("response.failed", "response.incomplete", "error"):
+            raise ValueError("provider response failed")
+        return None, []
+    if "error" in event:
+        raise ValueError("provider chat stream failed")
+    choices = event.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return None, []
+    delta = choices[0].get("delta", {})
+    if not isinstance(delta, dict):
+        return None, []
+    sources = []
+    for annotation in delta.get("annotations") or []:
+        citation = safe_citation(annotation)
+        if citation:
+            sources.append(citation)
+    return delta.get("content"), sources
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
