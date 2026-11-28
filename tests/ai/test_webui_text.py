@@ -198,7 +198,7 @@ class WebUITextTests(unittest.TestCase):
     def test_official_search_and_image_owner_auth_sse_end_to_end(self):
         self.cfg.models["DeepSeek"]["web_search"]="deepseek"
         self.cfg.models["DeepSeek"]["vision"]=True
-        img=b"\\x89PNG\\r\\n\\x1a\\n"+b"unit-fixture-pixels"
+        img=b"\x89PNG\r\n\x1a\n"+b"unit-fixture-pixels"
         data="data:image/png;base64,"+base64.b64encode(img).decode()
         self.assertEqual(401,self.text_call("",model="DeepSeek",search=True,image_data=data)[0])
         cookie=self.login()
@@ -208,7 +208,7 @@ class WebUITextTests(unittest.TestCase):
         self.assertEqual(200,status)
         self.assertIn("text/event-stream",headers.get("Content-Type",""))
         self.assertIn(b"https://news.example/test",reply)
-        self.assertTrue(reply.endswith(b"data: [DONE]\\n\\n"))
+        self.assertTrue(reply.endswith(b"data: [DONE]\n\n"))
         self.assertEqual(1,len(FakeProvider.received))
         auth,provider=FakeProvider.received[0]
         self.assertEqual("Bearer "+KEY_DEEP,auth)
