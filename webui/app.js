@@ -4,6 +4,9 @@
   // Keep the detached welcome DOM node for later reset/logout restoration.
   const welcomeNode = el("welcome");
   const history = [];
+  const modelCapabilities = new Map();
+  let pendingImage = null;
+  let searchEnabled = false;
   let busy = false;
   let noticeTimer;
   let currentAbort = null;
@@ -38,6 +41,8 @@
       history.length = 0;
       el("messages").replaceChildren(welcomeNode);
       el("modelSelect").replaceChildren();
+      modelCapabilities.clear();
+      clearImage();
     }
   }
 
@@ -106,11 +111,106 @@
     parent.appendChild(button);
   }
 
+  function clearImage() {
+    pendingImage = null;
+    const picker = el("imageFileInput");
+    if (picker) picker.value = "";
+    const preview = el("imagePreview");
+    if (preview) preview.hidden = true;
+    const thumb = el("imagePreviewThumb");
+    if (thumb) thumb.removeAttribute("src");
+  }
+
+  function refreshModelTools() {
+    const capability = modelCapabilities.get(el("modelSelect").value) || {};
+    const web = el("searchButton");
+    const image = el("imageButton");
+    if (web) {
+      web.hidden = !capability.web_search;
+      searchEnabled = Boolean(capability.web_search);
+      web.setAttribute("aria-pressed", String(searchEnabled));
+    }
+    if (image) image.hidden = !capability.vision;
+    if (!capability.vision) clearImage();
+  }
+
+  function displaySources(bubble, sources) {
+    const valid = sources.filter((item) => {
+      if (!item || typeof item.url !== "string") return false;
+      try {
+        const url = new URL(item.url);
+        return url.protocol === "https:" && !url.username && !url.password;
+      } catch { return false; }
+    }).slice(0, 8);
+    if (!valid.length || !bubble.parentElement) return;
+    const group = document.createElement("div");
+    group.className = "web-citations";
+    for (const source of valid) {
+      const link = document.createElement("a");
+      link.href = source.url;
+      link.rel = "noopener noreferrer";
+      link.target = "_blank";
+      link.textContent = typeof source.title === "string"
+        ? source.title.slice(0, 150) : source.url;
+      group.appendChild(link);
+    }
+    bubble.parentElement.appendChild(group);
+  }
+
+  async function prepareImage(file) {
+    if (!file) return;
+    if (file.size > 15 * 1024 * 1024) {
+      notify("图片文件不能超过 15MB");
+      clearImage();
+      return;
+    }
+    const readUrl = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(new Error("无法读取图片"));
+      reader.readAsDataURL(file);
+    });
+    const picture = await new Promise((resolve, reject) => {
+      const item = new Image();
+      item.onload = () => resolve(item);
+      item.onerror = () => reject(new Error("无法解码图片，请使用 JPEG/PNG/WebP"));
+      item.src = readUrl;
+    });
+    const side = Math.max(picture.naturalWidth, picture.naturalHeight);
+    if (!side) throw new Error("图片尺寸无效");
+    const canvas = document.createElement("canvas");
+    const scale = Math.min(1, 1500 / side);
+    canvas.width = Math.max(1, Math.round(picture.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(picture.naturalHeight * scale));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("浏览器无法处理此图片");
+    ctx.fillStyle = "white";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(picture, 0, 0, canvas.width, canvas.height);
+    let image = canvas.toDataURL("image/jpeg", 0.8);
+    if (image.length > 2 * 1024 * 1024 * 4 / 3 + 64) {
+      canvas.width = Math.max(1, Math.round(canvas.width * 0.68));
+      canvas.height = Math.max(1, Math.round(canvas.height * 0.68));
+      const smaller = canvas.getContext("2d");
+      smaller.fillStyle = "white";
+      smaller.fillRect(0, 0, canvas.width, canvas.height);
+      smaller.drawImage(picture, 0, 0, canvas.width, canvas.height);
+      image = canvas.toDataURL("image/jpeg", 0.68);
+    }
+    if (image.length > 2 * 1024 * 1024 * 4 / 3 + 64)
+      throw new Error("图片压缩后仍超过 2MB，请换一张图片");
+    pendingImage = image;
+    el("imagePreviewThumb").src = image;
+    el("imagePreviewName").textContent = file.name || "已选择图片";
+    el("imagePreview").hidden = false;
+  }
+
   function resetChat() {
     if (currentAbort) currentAbort.abort();
     currentAbort = null;
     history.length = 0;
     el("messages").replaceChildren(welcomeNode);
+    clearImage();
     busy = false;
     el("sendBtn").disabled = el("modelSelect").options.length === 0;
     el("messageInput").disabled = false;
