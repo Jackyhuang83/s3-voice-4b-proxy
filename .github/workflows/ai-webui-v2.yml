@@ -67,7 +67,9 @@ jobs:
           git archive "$baseline_ref" -- \
             webui/index.html webui/app.css webui/app.js \
             tools/ai/webui_v3_publish.py tests/ai/test_webui_v3_publish.py | tar -x -C "$frozen_v3"
-          (cd "$frozen_v3" && python3 -m unittest discover -s tests/ai -p 'test_webui_v3_publish.py' -v)
+          # Frozen publisher tests call git show on an immutable source commit.
+          # Keep Git object access while running against original archived files.
+          (cd "$frozen_v3" && GIT_DIR="$GITHUB_WORKSPACE/.git" GIT_WORK_TREE="$GITHUB_WORKSPACE" python3 -m unittest discover -s tests/ai -p 'test_webui_v3_publish.py' -v)
           # Current WebChat feature changes app.js, so old v3 publisher's
           # immutable UI-only hash contract is only valid in frozen release.
           # Never weaken or repin that legacy publisher for a backend feature.
