@@ -283,10 +283,12 @@ def main():
         gate(pub.runtime_identities() == identities and protected(pub) == guards)
         changed = True
         atomic_code(SRC / "tools/ai/webui_text.py", files["tools/ai/webui_text.py"])
+        write_catalog(upgraded, inode)
+        # Reload the compatible backend FIRST; while loading, the public
+        # static UI still has the old working controls. Switch HTML last.
+        restart(pub)
         for name in ("app.css", "app.js", "index.html"):
             publish_ui(pub, name, new_ui[name])
-        write_catalog(upgraded, inode)
-        restart(pub)
         pub.verify(new_ui, wait_seconds=24)
         runtime(pub, identities)
         gate(version(pub) == NEW and protected(pub) == guards)
