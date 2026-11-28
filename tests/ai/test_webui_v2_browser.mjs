@@ -165,6 +165,10 @@ try {
     assert.equal(await suggestion.getAttribute("sandbox"),
       "allow-popups allow-popups-to-escape-sandbox",
       "Google HTML must remain in a restricted cross-origin iframe");
+    const suggestionsBody = page.frameLocator("iframe.google-search-suggestions").locator("body").first();
+    await suggestionsBody.waitFor({state:"visible",timeout:5000});
+    assert.match(await suggestionsBody.innerText(), /Google Search suggestion/,
+      "Official search suggestions must actually render, not just create an empty frame");
     assert.equal(await page.evaluate(() => window.__injected),undefined,
       "Provider HTML may never execute in top-level WebChat");
     await page.screenshot({path:`test-results/webui-v2-${width}-chat.png`,fullPage:true});
