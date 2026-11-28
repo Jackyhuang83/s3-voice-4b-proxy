@@ -65,7 +65,10 @@ def validate_catalog(items):
         parsed = urllib.parse.urlsplit(base)
         if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or
                 parsed.fragment or parsed.query or parsed.port not in (None, 443) or
-                parsed.path.rstrip("/") not in ("/v1", "")):
+                ((parsed.hostname == "generativelanguage.googleapis.com" and
+                  parsed.path.rstrip("/") != "/v1beta") or
+                 (parsed.hostname != "generativelanguage.googleapis.com" and
+                  parsed.path.rstrip("/") not in ("/v1", "")))):
             raise ValueError("model provider must use approved HTTPS /v1 endpoint")
         hostname = parsed.hostname
         if hostname.lower() in ("localhost", "localhost.localdomain") or hostname.endswith(".local"):
@@ -80,8 +83,12 @@ def validate_catalog(items):
         if identity in result:
             raise ValueError("duplicate model alias")
         search_mode = obj.get("web_search", "off")
-        if search_mode not in ("off", "deepseek", "openai_responses"):
+        if search_mode not in ("off", "deepseek", "openai_responses", "gemini_interactions"):
             raise ValueError("unsupported official web search mode")
+        if search_mode == "gemini_interactions" and (
+                hostname != "generativelanguage.googleapis.com" or
+                not model.startswith("gemini-")):
+            raise ValueError("Gemini grounding requires direct official Gemini model")
         vision = obj.get("vision", False)
         if type(vision) is not bool:
             raise ValueError("vision capability must be boolean")
@@ -226,6 +233,24 @@ def check_messages(data, models):
 def build_official_request(model, messages, image_data=None, search=False):
     """Map to official provider formats. Server-side tools run at provider."""
     mode = model.get("web_search", "off") if search else "off"
+    if model["base_url"] == "https://generativelanguage.googleapis.com/v1beta":
+        # Native stateless Interactions API: preserve all existing chat roles.
+        # Google Search is a provider-executed tool, not OpenAI function-calling.
+        steps = []
+        for index, message in enumerate(messages):
+            blocks = [{"type": "text", "text": message["content"]}]
+            if image_data is not None and index == len(messages) - 1:
+                mime, encoded = image_data[5:].split(";base64,", 1)
+                blocks.append({"type": "image", "mime_type": mime, "data": encoded})
+            steps.append({
+                "type": "user_input" if message["role"] == "user" else "model_output",
+                "content": blocks
+            })
+        payload = {"model": model["model"], "input": steps, "store": False,
+                   "generation_config": {"max_output_tokens": 2048}}
+        if mode == "gemini_interactions":
+            payload["tools"] = [{"type": "google_search"}]
+        return model["base_url"] + "/interactions", payload, "gemini"
     if mode == "openai_responses":
         items = []
         for index, message in enumerate(messages):
@@ -302,6 +327,34 @@ def parse_official_event(event, protocol):
     return delta.get("content"), sources
 
 
+def parse_gemini_response(event):
+    """Extract only final model text and official url_citation annotations."""
+    if not isinstance(event, dict) or event.get("status") != "completed":
+        raise ValueError("incomplete Gemini interaction")
+    segments, citations, searched = [], [], False
+    for step in event.get("steps", []):
+        if not isinstance(step, dict):
+            continue
+        if step.get("type") == "google_search_call":
+            searched = True
+        if step.get("type") != "model_output":
+            continue
+        for block in step.get("content") or []:
+            if not isinstance(block, dict) or block.get("type") != "text":
+                continue
+            value = block.get("text")
+            if isinstance(value, str):
+                segments.append(value)
+            for annotation in block.get("annotations") or []:
+                source = safe_citation(annotation)
+                if source and len(citations) < 8 and source not in citations:
+                    citations.append(source)
+    text = "".join(segments)
+    if not text.strip() or len(text) > 50000:
+        raise ValueError("Gemini returned no bounded final text")
+    return text, citations, searched
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *_):
         # An upstream redirect must never forward the private bearer key.
@@ -331,14 +384,17 @@ def forward_text(handler):
             model, messages, image_data, search)
         payload = json.dumps(official_payload, ensure_ascii=False,
                              separators=(",", ":")).encode("utf-8")
+        headers = {
+            "Authorization": "Bearer " + model["api_key"],
+            "Content-Type": "application/json", "Accept": "text/event-stream"
+        }
+        if protocol == "gemini":
+            headers = {"x-goog-api-key": model["api_key"],
+                       "Api-Revision": "2026-05-20",
+                       "Content-Type": "application/json",
+                       "Accept": "application/json"}
         req = urllib.request.Request(
-            endpoint,
-            data=payload,
-            headers={
-                "Authorization": "Bearer " + model["api_key"],
-                "Content-Type": "application/json", "Accept": "text/event-stream"
-            },
-            method="POST"
+            endpoint, data=payload, headers=headers, method="POST"
         )
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
         try:
@@ -346,8 +402,18 @@ def forward_text(handler):
         except (OSError, urllib.error.HTTPError):
             return handler.deny(503)
         with upstream:
-            if upstream.status != 200 or "text/event-stream" not in upstream.headers.get("Content-Type", "").lower():
+            mime = upstream.headers.get("Content-Type", "").lower()
+            expected = "application/json" if protocol == "gemini" else "text/event-stream"
+            if upstream.status != 200 or expected not in mime:
                 return handler.deny(503)
+            if protocol == "gemini":
+                body = upstream.read(MAX_OUTPUT_BYTES + 1)
+                if len(body) > MAX_OUTPUT_BYTES:
+                    return handler.deny(503)
+                try:
+                    answer, sources, _ = parse_gemini_response(json.loads(body))
+                except (ValueError, TypeError, UnicodeDecodeError):
+                    return handler.deny(503)
             handler.send_response(200)
             handler.send_header("Content-Type", "text/event-stream; charset=utf-8")
             handler.send_header("Cache-Control", "no-store, no-transform")
@@ -357,6 +423,16 @@ def forward_text(handler):
             handler.send_header("Connection", "close")
             handler.end_headers()
             handler.close_connection = True
+            if protocol == "gemini":
+                # Adapt the final official response to the unchanged WebChat SSE.
+                handler.wfile.write(("data: " + json.dumps(
+                    {"delta": answer}, ensure_ascii=False) + "\n\n").encode("utf-8"))
+                if sources:
+                    handler.wfile.write(("data: " + json.dumps(
+                        {"sources": sources}, ensure_ascii=False) + "\n\n").encode("utf-8"))
+                handler.wfile.write(b"data: [DONE]\n\n")
+                handler.wfile.flush()
+                return
 
             sent = 0
             read = 0
