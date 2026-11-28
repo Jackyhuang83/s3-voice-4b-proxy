@@ -17,7 +17,7 @@ BASE = Path("/opt/s3-voice-webui")
 SRC = BASE / "src"
 PRIVATE = BASE / "private"
 MODELS = PRIVATE / "models.json"
-COMMIT = "afe09e7ca5b7ba29e169977b8cb7a460dbf1e5e8"
+COMMIT = "1c330f382e8d51f50f013363b0fd81e4c53fc49b"
 REPO = "Jackyhuang83/s3-voice-4b-proxy"
 OLD_PUBLISH_COMMIT = "e11fa5c7dfa476ecb4497ed6372da1f3231744aa"
 OLD_PUBLISH_BLOB = "31a577588897629f71b07b58301fb67354f69db0"
@@ -28,10 +28,10 @@ OLD = {
     "tools/ai/webui_text.py": "4993aee97b01e9888d01b4bf4849ba312d795c09",
 }
 NEW = {
-    "webui/index.html": "78a073ea07956e58910211e4db2bd7121c7c0e18",
-    "webui/app.css": "6b2faeccb5bcf2b3304d8c3a27d08bc091bf3744",
-    "webui/app.js": "4397609ebc08187730523132d5376f6b746b19a7",
-    "tools/ai/webui_text.py": "96d30118bdf646eae83ef8f3453d6fa441cbc467",
+    "webui/index.html": "8456bc0a97f763c0fb6f6332a649777fca4cac9f",
+    "webui/app.css": "d6010e4f83b0bb2e02af30288b235e324b473db1",
+    "webui/app.js": "3f76c3937ff88f4f126a8cf9c0e6f77fb1cb4aab",
+    "tools/ai/webui_text.py": "de89a8fa52b3d6f982ff386d7d2356d85e8ecbc7",
 }
 PNG = ("data:image/png;base64,"
        "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGOsmH2ZgYGB"
