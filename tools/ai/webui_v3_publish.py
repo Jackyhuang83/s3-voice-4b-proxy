@@ -22,9 +22,15 @@ import urllib.request
 from datetime import datetime, timezone
 
 REPO = "Jackyhuang83/s3-voice-4b-proxy"
-# Review-pinned UI v3 source; NOT a branch reference.
-SOURCE_COMMIT = "35a3cf5464b495d5d941c8bf53a6d2e4188b34b4"
+# Only the two visual UI files differ from the original stable UI v3.
+# The publisher and shared app.js are reused, not reimplemented.
+SOURCE_COMMIT = "8ac66608fcbe4c7f7e9241e1c940773d040e25d8"
 EXPECTED_GIT_BLOBS = {
+    "index.html": "27c3c74e83b9b7f386ddfeea285f7c05bf291f13",
+    "app.css": "4200c04066e60ab59cc4cf31c3a4fd2b9e0e0d1b",
+    "app.js": "e2907dae0492cbfd6fa53346cb35c2aa2393163d",
+}
+BASELINE_GIT_BLOBS = {
     "index.html": "d275e1192f59a65c15605f5c1cb266b2287f2158",
     "app.css": "54fe60556917a5f87f729dfe0270a39bf510e803",
     "app.js": "e2907dae0492cbfd6fa53346cb35c2aa2393163d",
@@ -288,7 +294,8 @@ def safe_backup(before, after):
 def rollback(before, original_protected, original_containers):
     # Always restore the exact original 3 bytes, including local customizations.
     for name in ("app.css", "app.js", "index.html"):
-        atomic_publish(name, before[name])
+        if (WEBUI / name).read_bytes() != before[name]:
+            atomic_publish(name, before[name])
     verify(before)
     if protected_hashes() != original_protected:
         raise RuntimeError("ROLLBACK_PROTECTED_FILES_CHANGED")
@@ -313,6 +320,10 @@ def main():
         if before == reviewed:
             print("UI_V3_ALREADY_DEPLOYED_PASS", flush=True)
             return
+        if {name: git_blob(data) for name, data in before.items()} != BASELINE_GIT_BLOBS:
+            raise RuntimeError("LIVE_UI_V3_CUSTOMIZED_OR_DIFFERENT_NO_OVERWRITE")
+        if reviewed["app.js"] != before["app.js"]:
+            raise RuntimeError("WEBCHAT_JS_MUTATION_NOT_ALLOWED")
         # Do not update if anything changed during the read-only preflight.
         if {n: identity(n) for n in IMMUTABLE_CONTAINERS} != containers:
             raise RuntimeError("CONTAINER_CHANGED_DURING_PREFLIGHT")
@@ -326,13 +337,17 @@ def main():
             updated = True
             # HTML last: new DOM is only advertised after CSS/JS are present.
             for name in ("app.css", "app.js", "index.html"):
-                atomic_publish(name, reviewed[name])
+                # Reuse original UI v3 publisher, but never rewrite unchanged
+                # app.js, preserving its on-disk bytes, metadata and inode.
+                if (WEBUI / name).read_bytes() != reviewed[name]:
+                    atomic_publish(name, reviewed[name])
             verify(reviewed)
             if {n: identity(n) for n in IMMUTABLE_CONTAINERS} != containers:
                 raise RuntimeError("PROTECTED_CONTAINER_RESTART_DETECTED")
             if protected_hashes() != original_protected:
                 raise RuntimeError("PROTECTED_MODULE_CHANGED")
-            print("UI_V3_LIVE_HTTP_PASS", flush=True)
+            print("UI_V3_CHAT_CLEANUP_LIVE_HTTP_PASS", flush=True)
+            print("WEBCHAT_JS_AND_VOICE_UNCHANGED_PASS", flush=True)
             print("AUTH_CADDY_A03_A04_UNCHANGED_PASS", flush=True)
             print("NO_CONTAINER_RESTART_PASS", flush=True)
             print("PUBLIC_SAFARI_VISUAL_CHECK_REMAINS", flush=True)
