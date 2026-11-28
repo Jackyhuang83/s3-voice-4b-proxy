@@ -226,9 +226,11 @@
       const option = document.createElement("option");
       option.value = model.id;
       option.textContent = model.label;
+      modelCapabilities.set(model.id, {web_search: model.web_search === true, vision: model.vision === true});
       select.appendChild(option);
     }
     el("sendBtn").disabled = select.options.length === 0;
+    refreshModelTools();
     if (!select.options.length) notify("服务器尚未配置文字模型，请先设置 GPT / DeepSeek。");
   }
 
@@ -239,6 +241,7 @@
     let received = "";
     let answer = "";
     let completed = false;
+    let sources = [];
     const process = (line) => {
       if (!line.startsWith("data: ")) return;
       const raw = line.slice(6);
@@ -246,6 +249,7 @@
       let part;
       try { part = JSON.parse(raw); } catch { throw new Error("服务器返回了无效的响应数据"); }
       if (part.error) throw new Error("模型服务不可用，请稍后重试");
+      if (Array.isArray(part.sources)) sources = part.sources;
       if (typeof part.delta === "string") {
         answer += part.delta;
         bubble.textContent = answer;
@@ -266,18 +270,19 @@
       }
       if (received) process(received.trimEnd());
       if (!completed || !answer.trim()) throw new Error("模型回复中断或为空");
+      displaySources(bubble, sources);
       return answer;
     } finally {
       reader.releaseLock();
     }
   }
 
-  async function submitChat(message) {
+  async function submitChat(message, imageData = null) {
     if (busy || !message || !el("modelSelect").value) return;
     busy = true;
     el("sendBtn").disabled = true;
     el("messageInput").disabled = true;
-    addMessage("user", message);
+    addMessage("user", message + (imageData ? "\n[已附图片]" : ""));
     const assistant = addMessage("assistant", "正在思考…");
     const turn = {role:"user", content:message};
     const toSend = [...history.slice(-18), turn];
@@ -288,7 +293,10 @@
       const response = await fetch(originAPI + "chat", {
         method: "POST", credentials: "same-origin", cache: "no-store",
         headers: {"Content-Type":"application/json", "Accept":"text/event-stream"},
-        body: JSON.stringify({ model: el("modelSelect").value, messages: toSend }),
+        body: JSON.stringify({
+          model: el("modelSelect").value, messages: toSend, search: searchEnabled,
+          ...(imageData ? {image_data: imageData} : {})
+        }),
         signal: controller.signal
       });
       if (!response.ok) {
@@ -363,16 +371,31 @@
   el("newChatBtn").addEventListener("click", resetChat);
   el("modelSelect").addEventListener("change", () => {
     resetChat();
+    refreshModelTools();
     notify("已切换模型，开始新对话。");
   });
   el("chatForm").addEventListener("submit", (event) => {
     event.preventDefault();
     const input = el("messageInput");
     const text = input.value.trim();
-    if (!text) return;
+    const imageData = pendingImage;
+    if (!text && !imageData) return;
     input.value = "";
     input.style.height = "";
-    submitChat(text);
+    clearImage();
+    submitChat(text || "请分析这张图片。", imageData);
+  });
+  el("searchButton").addEventListener("click", () => {
+    const cap = modelCapabilities.get(el("modelSelect").value) || {};
+    if (!cap.web_search) return;
+    searchEnabled = !searchEnabled;
+    el("searchButton").setAttribute("aria-pressed", String(searchEnabled));
+  });
+  el("imageButton").addEventListener("click", () => el("imageFileInput").click());
+  el("imageRemoveBtn").addEventListener("click", clearImage);
+  el("imageFileInput").addEventListener("change", async () => {
+    try { await prepareImage(el("imageFileInput").files[0]); }
+    catch (error) { clearImage(); notify(error.message || "无法添加图片"); }
   });
   el("messageInput").addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
