@@ -106,6 +106,7 @@ class MockRelease(unittest.TestCase):
             PRIVATE=self.base / "private", MODELS=self.private)
         self.stack.start()
         self.addCleanup(self.stack.stop)
+        self.unpatched_live_canary = release.live_canary
         patches = [
             mock.patch.object(release, "load_existing_publisher", return_value=self.pub),
             mock.patch.object(release, "load_new", return_value=new_model),
@@ -162,10 +163,10 @@ class MockRelease(unittest.TestCase):
                "base_url":"https://generativelanguage.googleapis.com/v1beta/openai",
                "api_key":FAKE_KEY,"web_search":"gemini_native","vision":True}
         with mock.patch.object(release.urllib.request, "build_opener",return_value=Opener(event)):
-            self.assertTrue(release.live_canary(new_model,model))
+            self.assertTrue(self.unpatched_live_canary(new_model,model))
         event["candidates"][0]["groundingMetadata"]["searchEntryPoint"].pop("renderedContent")
         with mock.patch.object(release.urllib.request,"build_opener",return_value=Opener(event)):
-            self.assertFalse(release.live_canary(new_model,model))
+            self.assertFalse(self.unpatched_live_canary(new_model,model))
 
     def test_success_one_restart_and_ui_backend_catalog(self):
         release.main()
