@@ -8,6 +8,7 @@ on:
       - 'tools/ai/webui_text.py'
       - 'tests/ai/test_webchat_official_tools.py'
       - 'docs/ai/WEBCHAT-SEARCH-IMAGE-ROADMAP.md'
+      - 'docs/ai/WEBCHAT-GEMINI-GROUNDING-GDGS.md'
       - 'tests/ai/test_webui_v2.py'
       - 'tests/ai/test_webui_v2.mjs'
       - 'tests/ai/test_webui_v2_browser.mjs'
@@ -44,7 +45,7 @@ jobs:
           set -euo pipefail
           git diff --name-only "${{ github.event.pull_request.base.sha }}" HEAD | while IFS= read -r name; do
             case "$name" in
-              docs/ai/WEBUI-V2-*.md|docs/ai/UI-V2-*.md|docs/ai/UI-V3-*.md|docs/ai/WEBCHAT-SEARCH-IMAGE-ROADMAP.md|tools/ai/webchat_official_release.py|tests/ai/test_webchat_official_release.py|.github/workflows/ai-webchat-release.yml|tests/ai/test_webchat_official_tools.py|tests/ai/test_webui_text.py|tools/ai/webui_text.py|webui/index.html|webui/app.css|webui/app.js|tests/ai/test_webui_v2.py|tests/ai/test_webui_v2.mjs|tests/ai/test_webui_v2_browser.mjs|tests/ai/test_webui_v2_publish.py|tools/ai/webui_v2_publish.py|tests/ai/test_webui_v3_publish.py|tools/ai/webui_v3_publish.py|.github/workflows/ai-webui-v2.yml|.github/workflows/ai-webui-p1-text.yml) ;;
+              docs/ai/WEBUI-V2-*.md|docs/ai/UI-V2-*.md|docs/ai/UI-V3-*.md|docs/ai/WEBCHAT-SEARCH-IMAGE-ROADMAP.md|docs/ai/WEBCHAT-GEMINI-GROUNDING-GDGS.md|tools/ai/webchat_official_release.py|tests/ai/test_webchat_official_release.py|.github/workflows/ai-webchat-release.yml|tests/ai/test_webchat_official_tools.py|tests/ai/test_webui_text.py|tools/ai/webui_text.py|webui/index.html|webui/app.css|webui/app.js|tests/ai/test_webui_v2.py|tests/ai/test_webui_v2.mjs|tests/ai/test_webui_v2_browser.mjs|tests/ai/test_webui_v2_publish.py|tools/ai/webui_v2_publish.py|tests/ai/test_webui_v3_publish.py|tools/ai/webui_v3_publish.py|.github/workflows/ai-webui-v2.yml|.github/workflows/ai-webui-p1-text.yml) ;;
               *) echo "WEBUI_V2_SCOPE_FAIL: $name"; exit 1 ;;
             esac
           done
@@ -62,8 +63,10 @@ jobs:
           frozen_v3=$(mktemp -d)
           # Frozen stable release contains the publisher/test; the original
           # asset-source commit precedes creation of those two files.
-          baseline_ref="${{ github.event.pull_request.base.sha }}"
-          if [ -z "$baseline_ref" ]; then baseline_ref="origin/release/s3-voice-ui-v3-20261128"; fi
+          # Original UI-v3 publisher was designed for the reviewed PR #52
+          # immutable release, not the newer WebChat API feature baseline.
+          # Never repin or weaken its original source hash gate.
+          baseline_ref="e11fa5c7dfa476ecb4497ed6372da1f3231744aa"
           git archive "$baseline_ref" -- \
             webui/index.html webui/app.css webui/app.js \
             tools/ai/webui_v3_publish.py tests/ai/test_webui_v3_publish.py | tar -x -C "$frozen_v3"

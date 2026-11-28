@@ -38,7 +38,10 @@ const server = createServer((req, res) => {
   if (pathname === "/webui/api/chat" && req.method === "POST") {
     res.writeHead(200,{"Content-Type":"text/event-stream; charset=utf-8",
       "Cache-Control":"no-store"});
-    return res.end('data: {"delta":"浏览器测试答复"}\n\ndata: [DONE]\n\n');
+    const googleSuggestions = '<div>Google Search suggestion <a href="https://news.example/test" target="_blank">新闻</a></div><script>window.parent.__injected=true</script>';
+    return res.end('data: {"delta":"浏览器测试答复"}\n\n'
+      + 'data: ' + JSON.stringify({google_suggestions:googleSuggestions}) + '\n\n'
+      + 'data: [DONE]\n\n');
   }
   if (pathname === "/webui/vendor/libopus/dist/index.js") {
     // Codec has its own real Opus CI. Layout test does not use microphone.
@@ -157,6 +160,17 @@ try {
     }
     await page.locator(".copy-reply").click();
     assert.equal(await page.evaluate(()=>window.__copiedText),"浏览器测试答复");
+    const suggestion = page.locator("iframe.google-search-suggestions").first();
+    await suggestion.waitFor({state:"attached"});
+    assert.equal(await suggestion.getAttribute("sandbox"),
+      "allow-popups allow-popups-to-escape-sandbox",
+      "Google HTML must remain in a restricted cross-origin iframe");
+    const suggestionsBody = page.frameLocator("iframe.google-search-suggestions").locator("body").first();
+    await suggestionsBody.waitFor({state:"visible",timeout:5000});
+    assert.match(await suggestionsBody.innerText(), /Google Search suggestion/,
+      "Official search suggestions must actually render, not just create an empty frame");
+    assert.equal(await page.evaluate(() => window.__injected),undefined,
+      "Provider HTML may never execute in top-level WebChat");
     await page.screenshot({path:`test-results/webui-v2-${width}-chat.png`,fullPage:true});
     await page.locator("#newChatBtn").click();
     assert.equal(await page.locator(".message").count(),0);

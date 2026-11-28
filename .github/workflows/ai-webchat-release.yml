@@ -31,7 +31,7 @@ jobs:
           base="e11fa5c7dfa476ecb4497ed6372da1f3231744aa"
           git diff --name-only "$base" HEAD | while IFS= read -r name; do
             case "$name" in
-              docs/ai/WEBCHAT-SEARCH-IMAGE-ROADMAP.md|webui/index.html|webui/app.css|webui/app.js|tools/ai/webui_text.py|tools/ai/webchat_official_release.py|tests/ai/test_webchat_official_tools.py|tests/ai/test_webchat_official_release.py|tests/ai/test_webui_text.py|tests/ai/test_webui_v2.mjs|tests/ai/test_webui_v2_browser.mjs|.github/workflows/ai-webui-v2.yml|.github/workflows/ai-webui-p1-text.yml|.github/workflows/ai-webchat-release.yml) ;;
+              docs/ai/WEBCHAT-SEARCH-IMAGE-ROADMAP.md|docs/ai/WEBCHAT-GEMINI-GROUNDING-GDGS.md|webui/index.html|webui/app.css|webui/app.js|tools/ai/webui_text.py|tools/ai/webchat_official_release.py|tests/ai/test_webchat_official_tools.py|tests/ai/test_webchat_official_release.py|tests/ai/test_webui_text.py|tests/ai/test_webui_v2.mjs|tests/ai/test_webui_v2_browser.mjs|.github/workflows/ai-webui-v2.yml|.github/workflows/ai-webui-p1-text.yml|.github/workflows/ai-webchat-release.yml) ;;
               *) echo "WEBCHAT_PRODUCTION_SCOPE_FAIL: $name"; exit 1 ;;
             esac
           done

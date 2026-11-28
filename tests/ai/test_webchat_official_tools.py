@@ -88,6 +88,66 @@ class OfficialTools(unittest.TestCase):
         self.assertNotIn("tools", payload)
         self.assertEqual(IMG, payload["messages"][-1]["content"][1]["image_url"]["url"])
 
+    def test_gemini_native_grounding_and_multiturn_inline_vision(self):
+        models=mod.validate_catalog([{
+            "id":"Gemini","label":"Gemini official","model":"gemini-3.8-flash",
+            "base_url":"https://generativelanguage.googleapis.com/v1beta/openai",
+            "api_key":"ci-only-google-key-abcdefgh",
+            "web_search":"gemini_native","vision":True
+        }])
+        request={"model":"Gemini","search":True,"image_data":IMG,
+                 "messages":[{"role":"user","content":"你好"},
+                             {"role":"assistant","content":"您好"},
+                             {"role":"user","content":"最新新闻？"}]}
+        model,messages,image,search=mod.check_messages(request,models)
+        endpoint,payload,protocol=mod.build_official_request(
+            model,messages,image,search)
+        self.assertEqual("gemini_native",protocol)
+        self.assertEqual(
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:streamGenerateContent?alt=sse",
+            endpoint)
+        self.assertEqual([{"google_search":{}}],payload["tools"])
+        self.assertEqual(["user","model","user"],
+                         [item["role"] for item in payload["contents"]])
+        imagepart=payload["contents"][-1]["parts"][1]["inline_data"]
+        self.assertEqual("image/png",imagepart["mime_type"])
+        self.assertEqual(IMG.partition(",")[2],imagepart["data"])
+        headers=mod.official_request_headers(model,protocol)
+        self.assertEqual(model["api_key"],headers["x-goog-api-key"])
+        self.assertNotIn("Authorization",headers)
+        event={"candidates":[{
+            "content":{"parts":[{"text":"今天新闻"}]},
+            "groundingMetadata":{
+                "webSearchQueries":["today news"],
+                "groundingChunks":[{"web":{"uri":"https://news.example/latest","title":"新闻来源"}}],
+                "searchEntryPoint":{"renderedContent":"<div>Google Search Suggestion</div>"}
+            },
+            "finishReason":"STOP"
+        }]}
+        delta,sources=mod.parse_official_event(event,protocol)
+        self.assertEqual("今天新闻",delta)
+        self.assertEqual("https://news.example/latest",sources[0]["url"])
+        self.assertEqual("<div>Google Search Suggestion</div>",
+                         mod.google_search_suggestions(event))
+
+    def test_gemini_requires_native_official_domain_no_proxy_upgrade(self):
+        entry={"id":"Gemini","label":"Gemini","model":"gemini-3.8-flash",
+               "api_key":"ci-only-google-key-abcdefgh",
+               "web_search":"gemini_native","vision":True}
+        for base in ("https://proxy.example/v1",
+                     "https://generativelanguage.googleapis.com/v1",
+                     "https://evil.example/v1beta/openai"):
+            with self.subTest(base=base):
+                with self.assertRaises(ValueError):
+                    mod.validate_catalog([dict(entry,base_url=base)])
+        with self.assertRaises(ValueError):
+            mod.validate_catalog([dict(entry,base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+                                       model="other-provider")])
+        with self.assertRaises(ValueError):
+            mod.build_official_request(
+                dict(entry,base_url="https://proxy.example/v1"),[{"role":"user","content":"News"}],
+                IMG,True)
+
     def test_legacy_model_cannot_use_unapproved_capabilities(self):
         for req in (self.message("Legacy", search=True),
                     self.message("Legacy", image=IMG)):

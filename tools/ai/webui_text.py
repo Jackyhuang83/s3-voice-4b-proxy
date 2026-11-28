@@ -63,9 +63,12 @@ def validate_catalog(items):
         if not isinstance(base, str) or len(base) > 400:
             raise ValueError("invalid base URL")
         parsed = urllib.parse.urlsplit(base)
+        approved_path = parsed.path.rstrip("/") in ("/v1", "")
+        google_native = (parsed.hostname == "generativelanguage.googleapis.com"
+                         and parsed.path.rstrip("/") == "/v1beta/openai")
         if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or
                 parsed.fragment or parsed.query or parsed.port not in (None, 443) or
-                parsed.path.rstrip("/") not in ("/v1", "")):
+                not (approved_path or google_native)):
             raise ValueError("model provider must use approved HTTPS /v1 endpoint")
         hostname = parsed.hostname
         if hostname.lower() in ("localhost", "localhost.localdomain") or hostname.endswith(".local"):
@@ -80,8 +83,12 @@ def validate_catalog(items):
         if identity in result:
             raise ValueError("duplicate model alias")
         search_mode = obj.get("web_search", "off")
-        if search_mode not in ("off", "deepseek", "openai_responses"):
+        if search_mode not in ("off", "deepseek", "openai_responses", "gemini_native"):
             raise ValueError("unsupported official web search mode")
+        if google_native and not re.fullmatch(r"gemini-[A-Za-z0-9._-]+", model):
+            raise ValueError("invalid Google Gemini model")
+        if search_mode == "gemini_native" and not google_native:
+            raise ValueError("Gemini Google Search requires official Gemini API host")
         vision = obj.get("vision", False)
         if type(vision) is not bool:
             raise ValueError("vision capability must be boolean")
@@ -147,7 +154,7 @@ def serve_static(handler):
     handler.send_header("Referrer-Policy", "no-referrer")
     handler.send_header("Content-Security-Policy",
         "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; "
-        "connect-src 'self'; img-src 'self' data:; base-uri 'none'; "
+        "connect-src 'self'; img-src 'self' data:; frame-src 'self'; base-uri 'none'; "
         "form-action 'self'; object-src 'none'; frame-ancestors 'none'")
     handler.send_header("Content-Length", str(len(content)))
     handler.end_headers()
@@ -226,6 +233,30 @@ def check_messages(data, models):
 def build_official_request(model, messages, image_data=None, search=False):
     """Map to official provider formats. Server-side tools run at provider."""
     mode = model.get("web_search", "off") if search else "off"
+    if mode == "gemini_native":
+        # Google's official documented generateContent REST contract; preserve
+        # the existing alternating 20-turn conversation and local-only image.
+        # Google Search is a provider-side tool, never a custom crawler.
+        if not (model["base_url"] ==
+                "https://generativelanguage.googleapis.com/v1beta/openai"):
+            raise ValueError("untrusted Google Search endpoint")
+        if not re.fullmatch(r"gemini-[A-Za-z0-9._-]+", model["model"]):
+            raise ValueError("invalid Gemini model identifier")
+        contents = []
+        for i, message in enumerate(messages):
+            parts = [{"text": message["content"]}]
+            if image_data is not None and i == len(messages)-1:
+                header, data = image_data.split(",", 1)
+                mime = header[5:].split(";", 1)[0]
+                parts.append({"inline_data": {"mime_type": mime, "data": data}})
+            contents.append({"role": "model" if message["role"] == "assistant" else "user",
+                             "parts": parts})
+        return ("https://generativelanguage.googleapis.com/v1beta/models/" +
+                model["model"] + ":streamGenerateContent?alt=sse", {
+                    "contents": contents,
+                    "tools": [{"google_search": {}}],
+                    "generationConfig": {"maxOutputTokens": 1024},
+                }, "gemini_native")
     if mode == "openai_responses":
         items = []
         for index, message in enumerate(messages):
@@ -274,6 +305,28 @@ def safe_citation(annotation):
     return {"url": url, "title": title[:150]}
 
 
+def official_request_headers(model, protocol):
+    headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
+    if protocol == "gemini_native":
+        headers["x-goog-api-key"] = model["api_key"]
+    else:
+        headers["Authorization"] = "Bearer " + model["api_key"]
+    return headers
+
+
+def google_search_suggestions(event):
+    if not isinstance(event, dict):
+        return None
+    choices = event.get("candidates") or []
+    if not isinstance(choices, list) or not choices:
+        return None
+    metadata = choices[0].get("groundingMetadata") or {}
+    suggestion = (metadata.get("searchEntryPoint") or {}).get("renderedContent")
+    if isinstance(suggestion, str) and 0 < len(suggestion) <= 12288:
+        return suggestion
+    return None
+
+
 def parse_official_event(event, protocol):
     """Forward only final text and public citations, never tool internals."""
     if protocol == "responses":
@@ -286,6 +339,30 @@ def parse_official_event(event, protocol):
         if kind in ("response.failed", "response.incomplete", "error"):
             raise ValueError("provider response failed")
         return None, []
+    if protocol == "gemini_native":
+        if "error" in event:
+            raise ValueError("Google Gemini stream error")
+        candidates = event.get("candidates") or []
+        if not isinstance(candidates, list) or not candidates:
+            return None, []
+        item = candidates[0]
+        reason = item.get("finishReason")
+        if reason and reason not in ("STOP",):
+            raise ValueError("Google Gemini generation stopped unexpectedly")
+        text_parts = (item.get("content") or {}).get("parts") or []
+        answer = "".join(part.get("text", "") for part in text_parts
+                         if isinstance(part, dict) and isinstance(part.get("text"), str))
+        sources = []
+        metadata = item.get("groundingMetadata") or {}
+        for chunk in metadata.get("groundingChunks") or []:
+            if not isinstance(chunk, dict):
+                continue
+            web = chunk.get("web")
+            if isinstance(web, dict):
+                citation = safe_citation({"url": web.get("uri"), "title": web.get("title")})
+                if citation:
+                    sources.append(citation)
+        return answer if answer else None, sources
     if "error" in event:
         raise ValueError("provider chat stream failed")
     choices = event.get("choices")
@@ -334,10 +411,7 @@ def forward_text(handler):
         req = urllib.request.Request(
             endpoint,
             data=payload,
-            headers={
-                "Authorization": "Bearer " + model["api_key"],
-                "Content-Type": "application/json", "Accept": "text/event-stream"
-            },
+            headers=official_request_headers(model, protocol),
             method="POST"
         )
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
@@ -362,6 +436,7 @@ def forward_text(handler):
             read = 0
             finished = False
             citations = {}
+            search_suggestions = None
             def remember(source):
                 if source and len(citations) < 8:
                     citations[source["url"]] = source
@@ -380,6 +455,13 @@ def forward_text(handler):
                     delta, new_sources = parse_official_event(event, protocol)
                     for source in new_sources:
                         remember(source)
+                    if protocol == "gemini_native":
+                        suggestion = google_search_suggestions(event)
+                        if suggestion:
+                            search_suggestions = suggestion
+                        candidates = event.get("candidates") or []
+                        if candidates and candidates[0].get("finishReason") == "STOP":
+                            finished = True
                     if protocol == "responses" and event.get("type") == "response.completed":
                         finished = True
                 except (ValueError, TypeError, KeyError, IndexError):
@@ -395,8 +477,18 @@ def forward_text(handler):
                 handler.wfile.write(("data: " + data + "\n\n").encode("utf-8"))
                 handler.wfile.flush()
             if finished and sent:
+                if protocol == "gemini_native" and not search_suggestions:
+                    # Google's search suggestions must accompany grounded results.
+                    # Do not present search output without required attribution.
+                    handler.wfile.write(b'data: {"error":"google_grounding_attribution_unavailable"}\n\n')
+                    handler.wfile.flush()
+                    return
                 if citations:
                     data = json.dumps({"sources": list(citations.values())},
+                                      ensure_ascii=False)
+                    handler.wfile.write(("data: " + data + "\n\n").encode("utf-8"))
+                if protocol == "gemini_native" and search_suggestions:
+                    data = json.dumps({"google_suggestions": search_suggestions},
                                       ensure_ascii=False)
                     handler.wfile.write(("data: " + data + "\n\n").encode("utf-8"))
                 handler.wfile.write(b"data: [DONE]\n\n")

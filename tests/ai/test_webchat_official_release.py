@@ -106,6 +106,7 @@ class MockRelease(unittest.TestCase):
             PRIVATE=self.base / "private", MODELS=self.private)
         self.stack.start()
         self.addCleanup(self.stack.stop)
+        self.unpatched_live_canary = release.live_canary
         patches = [
             mock.patch.object(release, "load_existing_publisher", return_value=self.pub),
             mock.patch.object(release, "load_new", return_value=new_model),
@@ -123,6 +124,49 @@ class MockRelease(unittest.TestCase):
         self.assertEqual(
             "e11fa5c7dfa476ecb4497ed6372da1f3231744aa",
             release.OLD_PUBLISH_COMMIT)
+
+    def test_gemini_official_native_capability_only(self):
+        direct={"model":"gemini-3.8-flash",
+                "base_url":"https://generativelanguage.googleapis.com/v1beta/openai"}
+        self.assertEqual(release.capability(direct),"gemini_native")
+        self.assertIsNone(release.capability(
+            dict(direct,base_url="https://ai.vpsnat.com/v1")))
+        self.assertIsNone(release.capability(dict(direct,model="fake-model")))
+
+    def test_gemini_live_canary_requires_sources_tool_and_suggestions(self):
+        event={"candidates":[{
+            "content":{"parts":[{"text":"今天新闻"}]},
+            "groundingMetadata":{
+                "webSearchQueries":["today science news"],
+                "groundingChunks":[{"web":{"uri":"https://news.example/one","title":"news"}}],
+                "searchEntryPoint":{"renderedContent":"<div>Google Search</div>"}
+            },
+            "finishReason":"STOP"
+        }]}
+        class Upstream:
+            status=200
+            headers={"Content-Type":"text/event-stream; charset=utf-8"}
+            def __init__(self,body):
+                self.body=body
+            def __enter__(self): return self
+            def __exit__(self,*_): return False
+            def __iter__(self):
+                yield ("data: "+json.dumps(self.body)+"\n\n").encode()
+        class Opener:
+            def __init__(self,body): self.body=body
+            def open(self,req,timeout):
+                self.last_request=req
+                assert req.get_header("X-goog-api-key") == FAKE_KEY
+                assert "Authorization" not in req.headers
+                return Upstream(self.body)
+        model={"model":"gemini-3.8-flash",
+               "base_url":"https://generativelanguage.googleapis.com/v1beta/openai",
+               "api_key":FAKE_KEY,"web_search":"gemini_native","vision":True}
+        with mock.patch.object(release.urllib.request, "build_opener",return_value=Opener(event)):
+            self.assertTrue(self.unpatched_live_canary(new_model,model))
+        event["candidates"][0]["groundingMetadata"]["searchEntryPoint"].pop("renderedContent")
+        with mock.patch.object(release.urllib.request,"build_opener",return_value=Opener(event)):
+            self.assertFalse(self.unpatched_live_canary(new_model,model))
 
     def test_success_one_restart_and_ui_backend_catalog(self):
         release.main()
