@@ -72,9 +72,17 @@
           <form id="chatForm" class="composer">
             <label class="visually-hidden" for="messageInput">输入聊天消息</label>
             <textarea id="messageInput" rows="1" maxlength="2000" placeholder="发送消息给 AI…" aria-label="输入聊天消息"></textarea>
+            <input id="imageFileInput" class="visually-hidden" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif" aria-label="选择图片" tabindex="-1">
+            <div id="imagePreview" class="image-preview" hidden>
+              <img id="imagePreviewThumb" alt="即将发送的图片预览">
+              <span id="imagePreviewName"></span>
+              <button id="imageRemoveBtn" class="ghost" type="button" aria-label="移除已选图片">移除</button>
+            </div>
             <div class="composer-actions">
               <span class="hint">Enter 发送 · Shift+Enter 换行</span>
               <div class="composer-buttons">
+                <button id="searchButton" class="ghost" type="button" aria-label="切换联网搜索" aria-pressed="false" title="当前模型未启用联网搜索" disabled>联网</button>
+                <button id="imageButton" class="ghost" type="button" aria-label="添加图片" title="当前模型未启用图片输入" disabled>＋ 图片</button>
                 <button id="voiceButton" type="button" class="ghost" aria-label="开始语音" title="开始语音" aria-pressed="false"><svg xmlns="http://www.w3.org/2000/svg" class="s3-mic-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5M8 22h8"/></svg></button>
                 <button id="sendBtn" type="submit" class="primary send" aria-label="发送消息">发送</button>
               </div>

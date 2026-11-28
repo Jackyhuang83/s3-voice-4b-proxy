@@ -14,6 +14,7 @@ function element(tag = "div", id = "") {
     close() { this.open = false; this.listeners.close?.(); },
     getBoundingClientRect() { return {left:0,right:304,top:0,bottom:800}; },
     setAttribute(name, value) { (this.attributes ??= {})[name] = value; },
+    removeAttribute(name) { if (this.attributes) delete this.attributes[name]; },
     append(...children) { for (const child of children) this.appendChild(child); },
     appendChild(child) {
       this.children.push(child);
@@ -49,7 +50,9 @@ const ids = [
   "ownerPassword","loginBtn","loginError","chatView",
   "modelSelect","newChatBtn","messages","welcome","chatForm",
   "messageInput","voiceButton","sendBtn","voiceStatus","appNotice",
-  "sidebarDialog","sidebarToggle","sidebarClose"
+  "sidebarDialog","sidebarToggle","sidebarClose",
+  "searchButton","imageButton","imageFileInput","imagePreview",
+  "imagePreviewThumb","imagePreviewName","imageRemoveBtn"
 ];
 const elements = Object.fromEntries(ids.map(id => [id, element("div", id)]));
 elements.modelSelect.tag = "select";

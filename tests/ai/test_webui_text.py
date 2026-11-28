@@ -1,4 +1,5 @@
 """P1-2 tests: owner-only text streaming, two model profiles, no vendor API spend."""
+import base64
 import http.client
 import importlib.util
 import json
@@ -40,11 +41,20 @@ class FakeProvider(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         source=body["messages"][-1]["content"]
+        if isinstance(source,list):
+            source=source[0]["text"]
         answer=body["model"]+":已收到 "+source
         k=len(answer)//2
         for piece in (answer[:k],answer[k:]):
             self.wfile.write(("data: "+json.dumps({
                 "choices":[{"delta":{"content":piece}}]
+            },ensure_ascii=False)+"\n\n").encode())
+        if body.get("tools"):
+            self.wfile.write(("data: "+json.dumps({
+                "choices":[{"delta":{"annotations":[{
+                    "type":"url_citation",
+                    "url_citation":{"url":"https://news.example/test","title":"模拟新闻源"}
+                }]}}]
             },ensure_ascii=False)+"\n\n").encode())
         self.wfile.write(b"data: [DONE]\n\n")
         self.wfile.flush()
@@ -108,10 +118,11 @@ class WebUITextTests(unittest.TestCase):
         self.assertEqual(200,status)
         return headers["Set-Cookie"].split(";",1)[0]
 
-    def text_call(self,cookie,model="GPT",messages=None,origin=ORIGIN):
-        return self.call("POST","/webui/api/chat",{
-            "model":model,"messages":messages or [{"role":"user","content":"你好"}]
-        },{"Origin":origin,"Cookie":cookie})
+    def text_call(self,cookie,model="GPT",messages=None,origin=ORIGIN,search=False,image_data=None):
+        body={"model":model,"messages":messages or [{"role":"user","content":"你好"}],"search":search}
+        if image_data is not None:
+            body["image_data"]=image_data
+        return self.call("POST","/webui/api/chat",body,{"Origin":origin,"Cookie":cookie})
 
     def test_static_assets_are_only_expected_files_and_hardened(self):
         for path,expected in (("/webui/","text/html"),("/webui/app.css","text/css"),("/webui/app.js","text/javascript")):
@@ -183,6 +194,31 @@ class WebUITextTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     textmod.validate_catalog([cfg])
         self.assertEqual({},textmod.read_catalog({}))
+
+    def test_official_search_and_image_owner_auth_sse_end_to_end(self):
+        self.cfg.models["DeepSeek"]["web_search"]="deepseek"
+        self.cfg.models["DeepSeek"]["vision"]=True
+        img=b"\x89PNG\r\n\x1a\n"+b"unit-fixture-pixels"
+        data="data:image/png;base64,"+base64.b64encode(img).decode()
+        self.assertEqual(401,self.text_call("",model="DeepSeek",search=True,image_data=data)[0])
+        cookie=self.login()
+        self.assertEqual(403,self.text_call(cookie,model="DeepSeek",origin="https://evil.test",
+                                            search=True,image_data=data)[0])
+        status,headers,reply=self.text_call(cookie,model="DeepSeek",search=True,image_data=data)
+        self.assertEqual(200,status)
+        self.assertIn("text/event-stream",headers.get("Content-Type",""))
+        self.assertIn(b"https://news.example/test",reply)
+        self.assertTrue(reply.endswith(b"data: [DONE]\n\n"))
+        self.assertEqual(1,len(FakeProvider.received))
+        auth,provider=FakeProvider.received[0]
+        self.assertEqual("Bearer "+KEY_DEEP,auth)
+        self.assertEqual(["deepseek_web_search","deepseek_read_url"],
+                         [x["type"] for x in provider["tools"]])
+        self.assertEqual(data,provider["messages"][-1]["content"][1]["image_url"]["url"])
+        self.assertNotIn(KEY_DEEP.encode(),reply)
+        self.assertEqual(400,self.text_call(cookie,model="GPT",image_data=data)[0])
+        self.assertEqual(400,self.text_call(cookie,model="GPT",search=True)[0])
+        self.assertEqual(1,len(FakeProvider.received))
 
     def test_overloaded_broker_responds_429_before_spending(self):
         cookie=self.login()

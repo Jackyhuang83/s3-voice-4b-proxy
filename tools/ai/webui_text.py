@@ -5,6 +5,8 @@ No separate LLM, no ASR, no TTS, no public provider API key, no extra daemon.
 Only the owner can call this module via the P1-1 authenticated handler.
 """
 
+import base64
+import binascii
 import ipaddress
 import json
 import os
@@ -27,11 +29,13 @@ FILES = {
     "/webui/vendor/libopus/dist/index.js": ("vendor/libopus/dist/index.js", "text/javascript; charset=utf-8"),
     "/webui/vendor/libopus/dist/generated/libopus.generated.mjs": ("vendor/libopus/dist/generated/libopus.generated.mjs", "text/javascript; charset=utf-8"),
 }
-MAX_REQUEST_BYTES = 32768
+MAX_REQUEST_BYTES = 3 * 1024 * 1024  # single inline image
+MAX_TEXT_REQUEST_BYTES = 32768
+MAX_IMAGE_BYTES = 2 * 1024 * 1024
 MAX_HISTORY = 20
 MAX_CONTENT = 2000
 MAX_TOTAL_CONTENT = 24000
-MAX_OUTPUT_BYTES = 80000
+MAX_OUTPUT_BYTES = 512000  # bounded upstream search metadata
 # At most two simultaneous external API streams, minimizing surprise spend.
 SLOTS = threading.BoundedSemaphore(2)
 
@@ -75,9 +79,16 @@ def validate_catalog(items):
                 raise
         if identity in result:
             raise ValueError("duplicate model alias")
+        search_mode = obj.get("web_search", "off")
+        if search_mode not in ("off", "deepseek", "openai_responses"):
+            raise ValueError("unsupported official web search mode")
+        vision = obj.get("vision", False)
+        if type(vision) is not bool:
+            raise ValueError("vision capability must be boolean")
         result[identity] = {
             "id": identity, "label": label, "model": model,
-            "base_url": base.rstrip("/"), "api_key": key
+            "base_url": base.rstrip("/"), "api_key": key,
+            "web_search": search_mode, "vision": vision
         }
     return result
 
@@ -147,9 +158,34 @@ def visible_models(handler):
     if not handler.server.state.active(handler.cookie()):
         return handler.deny(401)
     handler.respond(200, {"models": [
-        {"id": model["id"], "label": model["label"]}
+        {"id": model["id"], "label": model["label"],
+         "web_search": model.get("web_search", "off") != "off",
+         "vision": model.get("vision", False)}
         for model in handler.server.cfg.models.values()
     ]})
+
+
+def checked_image_data(image_data):
+    """Reject URL fetching: accept only bounded inline JPEG, PNG or WebP."""
+    if not isinstance(image_data, str) or len(image_data) > 4 * MAX_IMAGE_BYTES // 3 + 64:
+        raise ValueError("invalid image size")
+    match = re.fullmatch(r"data:image/(jpeg|png|webp);base64,([A-Za-z0-9+/]+={0,2})", image_data)
+    if not match:
+        raise ValueError("invalid image data URL")
+    try:
+        image = base64.b64decode(match.group(2), validate=True)
+    except binascii.Error as exc:
+        raise ValueError("invalid image encoding") from exc
+    if not (12 <= len(image) <= MAX_IMAGE_BYTES):
+        raise ValueError("image exceeds 2MiB")
+    checks = {
+        "jpeg": image.startswith(b"\xff\xd8\xff"),
+        "png": image.startswith(b"\x89PNG\r\n\x1a\n"),
+        "webp": image.startswith(b"RIFF") and image[8:12] == b"WEBP",
+    }
+    if not checks[match.group(1)]:
+        raise ValueError("image MIME and header mismatch")
+    return image_data
 
 
 def check_messages(data, models):
@@ -158,6 +194,15 @@ def check_messages(data, models):
     identity = data.get("model")
     if not isinstance(identity, str) or identity not in models:
         raise ValueError("unknown model")
+    model = models[identity]
+    search = data.get("search", False)
+    if type(search) is not bool or (search and model.get("web_search", "off") == "off"):
+        raise ValueError("web search not enabled for this model")
+    image_data = data.get("image_data")
+    if image_data is not None:
+        if model.get("vision") is not True:
+            raise ValueError("image input not enabled for this model")
+        image_data = checked_image_data(image_data)
     messages = data.get("messages")
     if not isinstance(messages, list) or not (1 <= len(messages) <= MAX_HISTORY):
         raise ValueError("invalid history length")
@@ -175,7 +220,86 @@ def check_messages(data, models):
         cleaned.append({"role": item["role"], "content": content})
     if cleaned[-1]["role"] != "user":
         raise ValueError("last message must be user")
-    return models[identity], cleaned
+    return model, cleaned, image_data, search
+
+
+def build_official_request(model, messages, image_data=None, search=False):
+    """Map to official provider formats. Server-side tools run at provider."""
+    mode = model.get("web_search", "off") if search else "off"
+    if mode == "openai_responses":
+        items = []
+        for index, message in enumerate(messages):
+            item = dict(message)
+            if image_data is not None and index == len(messages) - 1:
+                item["content"] = [
+                    {"type": "input_text", "text": message["content"]},
+                    {"type": "input_image", "image_url": image_data, "detail": "auto"}
+                ]
+            items.append(item)
+        return model["base_url"] + "/responses", {
+            "model": model["model"], "input": items,
+            "tools": [{"type": "web_search"}],
+            "stream": True, "max_output_tokens": 2048
+        }, "responses"
+    items = [dict(message) for message in messages]
+    if image_data is not None:
+        items[-1]["content"] = [
+            {"type": "text", "text": items[-1]["content"]},
+            {"type": "image_url", "image_url": {"url": image_data, "detail": "auto"}}
+        ]
+    request = {"model": model["model"], "messages": items,
+               "stream": True, "max_tokens": 1024}
+    if mode == "deepseek":
+        request["tools"] = [{"type": "deepseek_web_search"},
+                            {"type": "deepseek_read_url"}]
+        request["thinking"] = {"type": "disabled"}
+    return model["base_url"] + "/chat/completions", request, "chat"
+
+
+def safe_citation(annotation):
+    if not isinstance(annotation, dict):
+        return None
+    item = annotation.get("url_citation", annotation)
+    if not isinstance(item, dict):
+        return None
+    url = item.get("url", "")
+    if not isinstance(url, str) or len(url) > 2048:
+        return None
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+        return None
+    title = item.get("title", url)
+    if not isinstance(title, str):
+        title = url
+    return {"url": url, "title": title[:150]}
+
+
+def parse_official_event(event, protocol):
+    """Forward only final text and public citations, never tool internals."""
+    if protocol == "responses":
+        kind = event.get("type")
+        if kind == "response.output_text.delta":
+            return event.get("delta"), []
+        if kind == "response.output_text.annotation.added":
+            citation = safe_citation(event.get("annotation"))
+            return None, [citation] if citation else []
+        if kind in ("response.failed", "response.incomplete", "error"):
+            raise ValueError("provider response failed")
+        return None, []
+    if "error" in event:
+        raise ValueError("provider chat stream failed")
+    choices = event.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return None, []
+    delta = choices[0].get("delta", {})
+    if not isinstance(delta, dict):
+        return None, []
+    sources = []
+    for annotation in delta.get("annotations") or []:
+        citation = safe_citation(annotation)
+        if citation:
+            sources.append(citation)
+    return delta.get("content"), sources
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -194,19 +318,21 @@ def forward_text(handler):
         if not 0 < length <= MAX_REQUEST_BYTES:
             return handler.deny(413)
         obj = json.loads(handler.rfile.read(length))
-        model, messages = check_messages(obj, handler.server.cfg.models)
+        if length > MAX_TEXT_REQUEST_BYTES and not obj.get("image_data"):
+            return handler.deny(413)
+        model, messages, image_data, search = check_messages(obj, handler.server.cfg.models)
     except (ValueError, UnicodeDecodeError, TypeError):
         return handler.deny(400)
 
     if not SLOTS.acquire(blocking=False):
         return handler.deny(429)
     try:
-        payload = json.dumps({
-            "model": model["model"], "messages": messages,
-            "stream": True, "max_tokens": 1024
-        }, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        endpoint, official_payload, protocol = build_official_request(
+            model, messages, image_data, search)
+        payload = json.dumps(official_payload, ensure_ascii=False,
+                             separators=(",", ":")).encode("utf-8")
         req = urllib.request.Request(
-            model["base_url"] + "/chat/completions",
+            endpoint,
             data=payload,
             headers={
                 "Authorization": "Bearer " + model["api_key"],
@@ -216,7 +342,7 @@ def forward_text(handler):
         )
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
         try:
-            upstream = opener.open(req, timeout=20)
+            upstream = opener.open(req, timeout=75 if search else 20)
         except (OSError, urllib.error.HTTPError):
             return handler.deny(503)
         with upstream:
@@ -235,9 +361,13 @@ def forward_text(handler):
             sent = 0
             read = 0
             finished = False
+            citations = {}
+            def remember(source):
+                if source and len(citations) < 8:
+                    citations[source["url"]] = source
             for line in upstream:
                 read += len(line)
-                if read > MAX_OUTPUT_BYTES or len(line) > 16384:
+                if read > MAX_OUTPUT_BYTES or len(line) > 65536:
                     break
                 if not line.startswith(b"data:"):
                     continue
@@ -247,7 +377,11 @@ def forward_text(handler):
                     break
                 try:
                     event = json.loads(raw)
-                    delta = event["choices"][0].get("delta", {}).get("content")
+                    delta, new_sources = parse_official_event(event, protocol)
+                    for source in new_sources:
+                        remember(source)
+                    if protocol == "responses" and event.get("type") == "response.completed":
+                        finished = True
                 except (ValueError, TypeError, KeyError, IndexError):
                     break
                 if not isinstance(delta, str) or len(delta) > 4096:
@@ -261,6 +395,10 @@ def forward_text(handler):
                 handler.wfile.write(("data: " + data + "\n\n").encode("utf-8"))
                 handler.wfile.flush()
             if finished and sent:
+                if citations:
+                    data = json.dumps({"sources": list(citations.values())},
+                                      ensure_ascii=False)
+                    handler.wfile.write(("data: " + data + "\n\n").encode("utf-8"))
                 handler.wfile.write(b"data: [DONE]\n\n")
                 handler.wfile.flush()
             else:
