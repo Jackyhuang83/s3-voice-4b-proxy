@@ -47,3 +47,15 @@ GDGS 原则上各阶段 2–3 PR；本期只有两个紧密耦合、同一个 We
 
 OpenAI 官方 Web Search 独立计费、视觉输入消耗模型 Token；DeepSeek Web Tools 截至 2026-11-29 官方说明工具本身不另计费用但模型 Token 计费。仅用 GitHub Mock 测试时不会调用真实模型。
 先验证官方工具模拟格式与 Safari/Chrome 浏览器，再在隔离环境尝试真实 provider endpoint 和模型 Key，再根据已验证的稳定版源文件/服务配置执行原子备份、部署/回退。任何失败停止、不降安全门禁。
+
+## P3：经审查的一键实机发布（仅需一次执行）
+
+- 发布脚本：`tools/ai/webchat_official_release.py`。复用既有、已通过验证的 `webui_v3_publish.py` 的只读基线、私有备份、HTML/CSS/JS 原子写入、HTTP 哈希读回及回滚函数，仅补充新 WebChat 文件、模型目录及 WebAuth 受控重载所必需的接线。
+- 新增 CI：`.github/workflows/ai-webchat-release.yml` 和 `tests/ai/test_webchat_official_release.py`。模拟原版→候选部署、只重启 Auth、未知线上源码/不支持的 API/真实工具门禁失败不动生产、已更新幂等、HTTP 失败恢复完整原字节并二次重启 Auth。
+- 发布前置：当前 VPS 必须仍是已验收的 UI v3 **精确 Git Blob 哈希**，WebAuth 与网关/A03/A04 运行中且容器身份不变，且私人 `/opt/s3-voice-webui/private/models.json` 是 0600 普通文件，并以只读文件方式绑定到 Auth 容器的 `/run/secrets/s3-webui-models.json`。不满足立即退出，无文件修改。
+- **必须实测官方提供商**：从现有私人模型目录筛选直连 `api.deepseek.com` + `deepseek-flash`，或者直连 `api.openai.com` + 支持的 GPT 视觉模型。**不把用户的 `ai.vpsnat.com` 或任意第三方兼容网关误判为支持官方联网工具。** 自动发出每个符合条件模型一次很小的真实新闻搜索＋图片请求，需要已有 API Key、可用余额、可达网络，可能产生少量 API 费用。需同时收到来自供应商 SSE 的**搜索工具活动、搜索引用元数据及文本内容**才算验收通过；不能通过则 STOP，不触碰线上。
+- 通过后仅对确实实测通过的私人模型条目添加 `web_search`/ `vision` 能力字段；其他模型维持原样。自动在现有私有 backups 目录备份原 HTML/CSS/JS、原 `webui_text.py` 及私人 `models.json`（0600），不向 GitHub/控制台输出密钥和用户内容。
+- 私人目录被 Docker 以**文件 bind mount** 挂载，不能简单原子重命名文件，否则 Docker 仍映射旧 inode。脚本严格校验挂载路径后对私人模型文件原 inode 就地更新，随后**只重启一次 `s3-voice-webui-auth`**。原网关、A03/A04、Cloudflare、WebVoice 不重启；旧登录 session 可能需要重新登录，这是计划内影响。
+- 新版 HTTP 读回及保护哈希校验通过才输出 `WEBCHAT_OFFICIAL_RELEASE_SUCCESS`。如任一步失败，恢复所有旧字节/密钥，并尝试仅再重启 Auth 验证回退。不会触碰物理 4B 或任何其他 Compose 项目。
+- 这份发布流程无法从当前 ChatGPT 会话直接连接用户 VPS；正式执行需要用户在 VPS root 终端复制**一次**经过 GitHub 固定提交与 Git Blob SHA1 校验的启动命令。无私有官方 API Key、网关不兼容或机器环境不符合安全门禁，则脚本给出 `WEBCHAT_RELEASE_BLOCKED` 而非强行上线。这是按 GDGS 不牺牲已有稳定服务的要求。
+- 验收层级：源码审查 → GitHub CI 模拟 → 真实官方 API 工具 + Vision 验证 → VPS HTTP/容器身份回读 → 最后 iPhone Safari 页面实际可见。**上游 API 验证/自动回滚通过不等于 Safari 手势实测完成**。
