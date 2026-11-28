@@ -138,7 +138,7 @@
     if (!capability.vision) clearImage();
   }
 
-  function displaySources(bubble, sources) {
+  function displaySources(bubble, sources, googleSuggestions = null) {
     const valid = sources.filter((item) => {
       if (!item || typeof item.url !== "string") return false;
       try {
@@ -146,7 +146,7 @@
         return url.protocol === "https:" && !url.username && !url.password;
       } catch { return false; }
     }).slice(0, 8);
-    if (!valid.length || !bubble.parentElement) return;
+    if ((!valid.length && !googleSuggestions) || !bubble.parentElement) return;
     const group = document.createElement("div");
     group.className = "web-citations";
     for (const source of valid) {
@@ -159,6 +159,18 @@
       group.appendChild(link);
     }
     bubble.parentElement.appendChild(group);
+    if (typeof googleSuggestions === "string" && googleSuggestions.length <= 12288) {
+      // Google's full search-suggestion markup is isolated in a sandboxed
+      // child document; never inject provider HTML into the app's own DOM.
+      const frame = document.createElement("iframe");
+      frame.className = "google-search-suggestions";
+      frame.title = "Google Search 搜索建议";
+      frame.setAttribute("sandbox", "allow-popups allow-popups-to-escape-sandbox");
+      frame.setAttribute("referrerpolicy", "no-referrer");
+      frame.setAttribute("loading", "lazy");
+      frame.srcdoc = googleSuggestions;
+      bubble.parentElement.appendChild(frame);
+    }
   }
 
   async function prepareImage(file) {
@@ -246,6 +258,7 @@
     let answer = "";
     let completed = false;
     let sources = [];
+    let googleSuggestions = null;
     const process = (line) => {
       if (!line.startsWith("data: ")) return;
       const raw = line.slice(6);
@@ -254,6 +267,7 @@
       try { part = JSON.parse(raw); } catch { throw new Error("服务器返回了无效的响应数据"); }
       if (part.error) throw new Error("模型服务不可用，请稍后重试");
       if (Array.isArray(part.sources)) sources = part.sources;
+      if (typeof part.google_suggestions === "string") googleSuggestions = part.google_suggestions;
       if (typeof part.delta === "string") {
         answer += part.delta;
         bubble.textContent = answer;
@@ -274,7 +288,7 @@
       }
       if (received) process(received.trimEnd());
       if (!completed || !answer.trim()) throw new Error("模型回复中断或为空");
-      displaySources(bubble, sources);
+      displaySources(bubble, sources, googleSuggestions);
       return answer;
     } finally {
       reader.releaseLock();
