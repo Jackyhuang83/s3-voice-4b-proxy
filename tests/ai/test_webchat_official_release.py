@@ -116,6 +116,48 @@ class MockRelease(unittest.TestCase):
         for patch in patches: patch.start()
         self.addCleanup(lambda: [p.stop() for p in reversed(patches)])
 
+    def test_gemini_provider_gate_requires_google_direct_and_supported_model(self):
+        model = {"base_url": "https://generativelanguage.googleapis.com/v1beta",
+                 "model": "gemini-3.8-flash"}
+        self.assertEqual(release.capability(model), "gemini_interactions")
+        self.assertIsNone(release.capability(dict(model, base_url="https://proxy.example/v1")))
+        self.assertIsNone(release.capability(dict(model, model="other-model")))
+
+    def test_gemini_real_provider_canary_contract_mock_only(self):
+        model = new_model.validate_catalog([{
+            "id": "G", "label": "Gemini", "model": "gemini-3.8-flash",
+            "base_url": "https://generativelanguage.googleapis.com/v1beta",
+            "api_key": "ci-only-gemini-api-key",
+            "web_search": "gemini_interactions", "vision": True}])["G"]
+        official = {"status": "completed", "steps": [
+            {"type": "google_search_call", "arguments": {"queries": ["news"]}},
+            {"type": "model_output", "content": [
+                {"type": "text", "text": "新闻与图片",
+                 "annotations": [{"type": "url_citation",
+                                   "url": "https://news.example/1",
+                                   "title": "新闻"}]}]}]}
+        class FakeResponse:
+            status = 200
+            headers = {"Content-Type": "application/json"}
+            def __init__(self, data): self.data = data
+            def __enter__(self): return self
+            def __exit__(self, *_): return False
+            def read(self, *_): return self.data
+        upstream = mock.MagicMock()
+        with mock.patch.object(release.urllib.request, "build_opener", return_value=upstream):
+            upstream.open.return_value = FakeResponse(json.dumps(official).encode())
+            self.assertTrue(release.live_canary(new_model, model))
+            request = upstream.open.call_args.args[0]
+            self.assertIn("x-goog-api-key", request.headers)
+            self.assertNotIn("Authorization", request.headers)
+            sent = json.loads(request.data)
+            self.assertEqual([{"type": "google_search"}], sent["tools"])
+            self.assertEqual(500, sent["generation_config"]["max_output_tokens"])
+            self.assertEqual("image/png", sent["input"][-1]["content"][1]["mime_type"])
+            official["steps"][1]["content"][0]["annotations"] = []
+            upstream.open.return_value = FakeResponse(json.dumps(official).encode())
+            self.assertFalse(release.live_canary(new_model, model))
+
     def test_immutable_original_publisher_contract_is_pinned(self):
         self.assertEqual(
             "31a577588897629f71b07b58301fb67354f69db0",
