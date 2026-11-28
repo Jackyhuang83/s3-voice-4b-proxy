@@ -415,3 +415,7 @@ dialog.sidebar::backdrop { background: rgb(0 0 0 / 54%); }
   .composer-buttons { gap: 5px; }
   .hint { display: none; }
 }
+
+/* Official Google Search suggestion markup stays in a restricted iframe. */
+.google-search-suggestions { display: block; width: 100%; min-height: 88px; height: 108px; border: 0; background: transparent; margin-top: 8px; }
+@media (max-width: 600px) { .google-search-suggestions { height: 96px; } }
