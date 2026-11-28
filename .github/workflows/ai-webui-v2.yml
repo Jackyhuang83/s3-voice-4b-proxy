@@ -53,6 +53,20 @@ jobs:
           python3 -m py_compile tests/ai/test_webui_v2.py
           python3 -m py_compile tools/ai/webui_v2_publish.py tests/ai/test_webui_v2_publish.py
           python3 -m py_compile tools/ai/webui_v3_publish.py tests/ai/test_webui_v3_publish.py
+          # The stable v3 publisher intentionally pins ORIGINAL v3 bytes.
+          # Validate it in a frozen checkout, so a reviewed UI-only patch
+          # cannot weaken original release safety/hash acceptance.
+          frozen_v3=$(mktemp -d)
+          # Frozen stable release contains the publisher/test; the original
+          # asset-source commit precedes creation of those two files.
+          baseline_ref="${{ github.event.pull_request.base.sha }}"
+          if [ -z "$baseline_ref" ]; then baseline_ref="origin/release/s3-voice-ui-v3-20261128"; fi
+          git archive "$baseline_ref" -- \
+            webui/index.html webui/app.css webui/app.js \
+            tools/ai/webui_v3_publish.py tests/ai/test_webui_v3_publish.py | tar -x -C "$frozen_v3"
+          (cd "$frozen_v3" && python3 -m unittest discover -s tests/ai -p 'test_webui_v3_publish.py' -v)
+          # The revised guarded v3 publisher must independently pass against
+          # the new visual assets, verifying stable-to-new and rollback.
           python3 -m unittest discover -s tests/ai -p 'test_webui_v3_publish.py' -v
           # The v2 publisher intentionally pins v2 blobs and MUST NOT be tested
           # against v3 assets. Verify it against the immutable reviewed v2 tree.

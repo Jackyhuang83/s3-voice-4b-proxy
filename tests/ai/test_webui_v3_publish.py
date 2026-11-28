@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from unittest import mock
 import hashlib
+import subprocess
 
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location("ui_v3_publish", ROOT / "tools/ai/webui_v3_publish.py")
@@ -30,6 +31,10 @@ class PublishingSafety(unittest.TestCase):
             pub.validate_source(broken)
         self.assertNotIn("webui/audio-ui.mjs", pub.EXPECTED_GIT_BLOBS)
         self.assertNotIn("tools/ai/webui_auth.py", pub.EXPECTED_GIT_BLOBS)
+        self.assertNotIn("私人对话", self.reviewed["index.html"].decode())
+        self.assertNotIn("今天想聊些什么？", self.reviewed["index.html"].decode())
+        self.assertNotIn("textarea:focus-visible", self.reviewed["app.css"].decode())
+        self.assertEqual(pub.EXPECTED_GIT_BLOBS["app.js"],pub.BASELINE_GIT_BLOBS["app.js"])
 
     def make_sandbox(self):
         folder = tempfile.TemporaryDirectory()
@@ -38,7 +43,14 @@ class PublishingSafety(unittest.TestCase):
         private = base / "private"
         webui.mkdir()
         private.mkdir()
-        old = {name:(b"BASELINE_CUSTOM_" + name.encode()) for name in self.reviewed}
+        # Restore exact stable UI v3 bytes from the repository's immutable
+        # reviewed release commit; do not weaken production hash gate.
+        old = {name:subprocess.check_output(
+            ["git","show","35a3cf5464b495d5d941c8bf53a6d2e4188b34b4:webui/"+name],
+            cwd=ROOT) for name in self.reviewed}
+        self.assertEqual(
+            {name:pub.git_blob(data) for name,data in old.items()},
+            pub.BASELINE_GIT_BLOBS)
         for name, data in old.items():
             (webui / name).write_bytes(data)
         return folder, webui, private, old
@@ -68,8 +80,11 @@ class PublishingSafety(unittest.TestCase):
     def test_success_atomic_bytes_preserved_code_and_reversible_backup(self):
         temp, webui, private, old = self.make_sandbox()
         try:
+            unchanged_js_inode = (webui/"app.js").stat().st_ino
             with self.patch_runtime_context(webui, private):
                 pub.main()
+            self.assertEqual(unchanged_js_inode,(webui/"app.js").stat().st_ino,
+                "Never replace original WebChat app.js on a UI-only change")
             for name, data in self.reviewed.items():
                 self.assertEqual(data,(webui/name).read_bytes())
             backups = list((private/"backups").glob("webui-v3-*"))
@@ -79,6 +94,18 @@ class PublishingSafety(unittest.TestCase):
             manifest = (backups[0]/"manifest.json").read_text()
             self.assertNotIn("secret", manifest.lower())
             self.assertIn(pub.SOURCE_COMMIT, manifest)
+        finally:
+            temp.cleanup()
+
+    def test_custom_live_html_blocks_without_overwrite_or_backup(self):
+        temp, webui, private, old = self.make_sandbox()
+        try:
+            (webui/"index.html").write_bytes(old["index.html"] + b"<!-- local customization -->")
+            with self.patch_runtime_context(webui, private):
+                with self.assertRaisesRegex(RuntimeError, "LIVE_UI_V3_CUSTOMIZED_OR_DIFFERENT_NO_OVERWRITE"):
+                    pub.main()
+            self.assertFalse((private/"backups").exists())
+            self.assertEqual(old["app.css"],(webui/"app.css").read_bytes())
         finally:
             temp.cleanup()
 
