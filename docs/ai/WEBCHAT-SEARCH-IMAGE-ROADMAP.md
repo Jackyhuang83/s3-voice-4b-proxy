@@ -59,3 +59,17 @@ OpenAI 官方 Web Search 独立计费、视觉输入消耗模型 Token；DeepSee
 - 新版 HTTP 读回及保护哈希校验通过才输出 `WEBCHAT_OFFICIAL_RELEASE_SUCCESS`。如任一步失败，恢复所有旧字节/密钥，并尝试仅再重启 Auth 验证回退。不会触碰物理 4B 或任何其他 Compose 项目。
 - 这份发布流程无法从当前 ChatGPT 会话直接连接用户 VPS；正式执行需要用户在 VPS root 终端复制**一次**经过 GitHub 固定提交与 Git Blob SHA1 校验的启动命令。无私有官方 API Key、网关不兼容或机器环境不符合安全门禁，则脚本给出 `WEBCHAT_RELEASE_BLOCKED` 而非强行上线。这是按 GDGS 不牺牲已有稳定服务的要求。
 - 验收层级：源码审查 → GitHub CI 模拟 → 真实官方 API 工具 + Vision 验证 → VPS HTTP/容器身份回读 → 最后 iPhone Safari 页面实际可见。**上游 API 验证/自动回滚通过不等于 Safari 手势实测完成**。
+
+
+## 2026-11-29 续期：Gemini 原生 Google Search 与图片支持（PR #53 合并之后）
+
+**事实基线**：#53 已于 2026-11-28 17:26 UTC 合并至集成分支 `release/s3-voice-ui-v3-20261128`，而非默认分支或线上 VPS；原 PR 不可继续提交变更，因此在同一稳定集成分支上使用唯一的紧密范围补充 PR。遵循 GDGS 原方案复用、无重写前端、原 WebVoice/WebAuth/Cloudflare 不变。
+
+| 阶段 | 权重 | 本续期 PR 数 | 前置依赖 | 交付内容与明确验收 |
+|---|---:|---:|---|---|
+| P0 官方成熟方案核实 | 15% | 0（沿用同一补充 PR） | 已合并 #53 | 确认 Google Interactions API 的 `google_search`、`x-goog-api-key`、`Api-Revision`、`user_input/model_output`、Base64 image 和官方 `url_citation`，不同于 OpenAI `tools` |
+| P1 最少接线 | 45% | 1（本补充 PR） | P0 | 模型目录 `gemini_interactions` 仅官方 host opt-in；保留旧聊天 SSE，使用官方非流式 Interactions 结果映射旧 SSE；非 Gemini 文字、搜索、图片和语音原代码逻辑不改 |
+| P2 GitHub CI 安全/功能回归 | 25% | 0（原 PR 修复） | P1 | Gemini 官方消息、图片、搜索、引用 mock；不支持模型和第三方网关拒绝；发布器真实官方搜索+图片+来源 canary mock；原有 GPT/DeepSeek、UI、WebVoice、Auth 回归测试全通过 |
+| P3 私有服务验收和可逆发布 | 15% | 0（同一补充 PR 发布） | P2 且获真实官方模型支持 | 现有 HTTPS 服务及私有 provider/key 验证；官方 Gemini 搜索搜索工具活动+引用+图片真实 API 可用；独立稳定源码/密钥备份、只重启 WebAuth、原 A03/A04/WebVoice/Cloudflare 保持稳定，iPhone Safari 验收；若任一门禁失败立即阻断，不宣称上线 |
+
+**仍保留原来的 GPT/DeepSeek 普通文字聊天**；Gemini 搜索与视觉必须显式配置，官方 provider canary 过门禁才可激活。Gemini 最新回答由官方 Interactions JSON 汇总，通过现有 WebChat SSE 输出文本和引用；不把非流式接口说成上游实时逐 token 流式。没有用户私有 key/实际 VPS 访问，不把源码和 mock CI 验证当成 P3 通过。此阶段额外补充 1 个 PR，仅因 #53 已合并无法编辑原 PR，除此不新增工作流。
