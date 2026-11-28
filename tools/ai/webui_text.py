@@ -318,19 +318,21 @@ def forward_text(handler):
         if not 0 < length <= MAX_REQUEST_BYTES:
             return handler.deny(413)
         obj = json.loads(handler.rfile.read(length))
-        model, messages = check_messages(obj, handler.server.cfg.models)
+        if length > MAX_TEXT_REQUEST_BYTES and not obj.get("image_data"):
+            return handler.deny(413)
+        model, messages, image_data, search = check_messages(obj, handler.server.cfg.models)
     except (ValueError, UnicodeDecodeError, TypeError):
         return handler.deny(400)
 
     if not SLOTS.acquire(blocking=False):
         return handler.deny(429)
     try:
-        payload = json.dumps({
-            "model": model["model"], "messages": messages,
-            "stream": True, "max_tokens": 1024
-        }, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        endpoint, official_payload, protocol = build_official_request(
+            model, messages, image_data, search)
+        payload = json.dumps(official_payload, ensure_ascii=False,
+                             separators=(",", ":")).encode("utf-8")
         req = urllib.request.Request(
-            model["base_url"] + "/chat/completions",
+            endpoint,
             data=payload,
             headers={
                 "Authorization": "Bearer " + model["api_key"],
@@ -359,9 +361,13 @@ def forward_text(handler):
             sent = 0
             read = 0
             finished = False
+            citations = {}
+            def remember(source):
+                if source and len(citations) < 8:
+                    citations[source["url"]] = source
             for line in upstream:
                 read += len(line)
-                if read > MAX_OUTPUT_BYTES or len(line) > 16384:
+                if read > MAX_OUTPUT_BYTES or len(line) > 65536:
                     break
                 if not line.startswith(b"data:"):
                     continue
@@ -371,7 +377,11 @@ def forward_text(handler):
                     break
                 try:
                     event = json.loads(raw)
-                    delta = event["choices"][0].get("delta", {}).get("content")
+                    delta, new_sources = parse_official_event(event, protocol)
+                    for source in new_sources:
+                        remember(source)
+                    if protocol == "responses" and event.get("type") == "response.completed":
+                        finished = True
                 except (ValueError, TypeError, KeyError, IndexError):
                     break
                 if not isinstance(delta, str) or len(delta) > 4096:
@@ -385,6 +395,10 @@ def forward_text(handler):
                 handler.wfile.write(("data: " + data + "\n\n").encode("utf-8"))
                 handler.wfile.flush()
             if finished and sent:
+                if citations:
+                    data = json.dumps({"sources": list(citations.values())},
+                                      ensure_ascii=False)
+                    handler.wfile.write(("data: " + data + "\n\n").encode("utf-8"))
                 handler.wfile.write(b"data: [DONE]\n\n")
                 handler.wfile.flush()
             else:
