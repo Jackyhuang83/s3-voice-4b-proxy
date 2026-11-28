@@ -1,0 +1,323 @@
+#!/usr/bin/env python3
+"""Guarded WebChat search+image rollout. Reuses existing UI-v3 backup/probe/publish."""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+import urllib.parse
+import urllib.request
+
+BASE = Path("/opt/s3-voice-webui")
+SRC = BASE / "src"
+PRIVATE = BASE / "private"
+MODELS = PRIVATE / "models.json"
+COMMIT = "afe09e7ca5b7ba29e169977b8cb7a460dbf1e5e8"
+REPO = "Jackyhuang83/s3-voice-4b-proxy"
+OLD = {
+    "webui/index.html": "27c3c74e83b9b7f386ddfeea285f7c05bf291f13",
+    "webui/app.css": "4200c04066e60ab59cc4cf31c3a4fd2b9e0e0d1b",
+    "webui/app.js": "e2907dae0492cbfd6fa53346cb35c2aa2393163d",
+    "tools/ai/webui_text.py": "4993aee97b01e9888d01b4bf4849ba312d795c09",
+}
+NEW = {
+    "webui/index.html": "78a073ea07956e58910211e4db2bd7121c7c0e18",
+    "webui/app.css": "6b2faeccb5bcf2b3304d8c3a27d08bc091bf3744",
+    "webui/app.js": "4397609ebc08187730523132d5376f6b746b19a7",
+    "tools/ai/webui_text.py": "96d30118bdf646eae83ef8f3453d6fa441cbc467",
+}
+PNG = ("data:image/png;base64,"
+       "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGOsmH2ZgYGB"
+       "iYGBgYGBAQAWlwHqdSfhyAAAAABJRU5ErkJggg==")
+
+
+class Blocked(RuntimeError):
+    pass
+
+
+def gate(value):
+    if not value:
+        raise Blocked("RELEASE_SAFETY_GATE_FAILED")
+
+
+def load(path, name):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def version(pub):
+    return {p: pub.git_blob((SRC / p).read_bytes()) for p in OLD}
+
+
+def protected(pub):
+    # Retain original voice, device, gateway and authentication byte-hash guards.
+    previous = pub.CODE_GUARDS
+    try:
+        pub.CODE_GUARDS = tuple(p for p in previous if p != "tools/ai/webui_text.py")
+        return pub.protected_hashes()
+    finally:
+        pub.CODE_GUARDS = previous
+
+
+def get_sources(pub):
+    files = {}
+    for path, expected in NEW.items():
+        uri = "https://raw.githubusercontent.com/" + REPO + "/" + COMMIT + "/" + path
+        req = urllib.request.Request(uri, headers={"User-Agent": "S3-Voice-Reviewed-Release"})
+        with urllib.request.urlopen(req, timeout=25) as response:
+            gate(response.status == 200)
+            content = response.read(100001)
+        gate(0 < len(content) <= 100000 and pub.git_blob(content) == expected)
+        files[path] = content
+    compile(files["tools/ai/webui_text.py"].decode("utf-8"), "webui_text.py", "exec")
+    for marker in (b'id="imageButton"', b'id="searchButton"',
+                   b'id="messageInput"', b'id="voiceButton"',
+                   b'/webui/audio-ui.mjs'):
+        gate(marker in files["webui/index.html"])
+    return files
+
+
+def private_catalog():
+    gate(MODELS.is_file() and not MODELS.is_symlink())
+    st = MODELS.stat()
+    gate(stat.S_IMODE(st.st_mode) == 0o600 and st.st_size <= 16384)
+    return MODELS.read_bytes(), st.st_ino
+
+
+def capability(entry):
+    url = urllib.parse.urlsplit(str(entry.get("base_url", "")))
+    model = entry.get("model", "")
+    if url.scheme != "https" or url.port not in (None, 443):
+        return None
+    if url.hostname == "api.deepseek.com" and url.path.rstrip("/") in ("", "/v1") and model == "deepseek-flash":
+        return "deepseek"
+    if (url.hostname == "api.openai.com" and url.path.rstrip("/") in ("", "/v1")
+            and isinstance(model, str) and
+            re.fullmatch(r"gpt-(4\.1|4o|5|6)(?:[.-][A-Za-z0-9.-]+)?", model)):
+        return "openai_responses"
+    return None
+
+
+def parse_config(mod, raw):
+    items = json.loads(raw)
+    gate(isinstance(items, list))
+    models = mod.validate_catalog(items)
+    options = [(it["id"], capability(it)) for it in items if capability(it)]
+    if not options:
+        raise Blocked("NO_OFFICIAL_DIRECT_SEARCH_AND_VISION_MODEL")
+    return items, models, options
+
+
+def live_canary(mod, model):
+    # ONE small request per direct provider: image + hosted web-search together.
+    message = {"role": "user", "content":
+               "Search the web for a recent science news report, cite the source, "
+               "and describe the attached tiny image in a few words."}
+    url, payload, protocol = mod.build_official_request(model, [message], PNG, True)
+    payload["max_output_tokens" if protocol == "responses" else "max_tokens"] = 500
+    req = urllib.request.Request(url,
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={"Authorization": "Bearer " + model["api_key"],
+                 "Content-Type": "application/json", "Accept": "text/event-stream"},
+        method="POST")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), mod.NoRedirect())
+    text_seen = citation_seen = tool_seen = False
+    total = 0
+    try:
+        with opener.open(req, timeout=85) as resp:
+            if resp.status != 200 or "text/event-stream" not in resp.headers.get("Content-Type", "").lower():
+                return False
+            for line in resp:
+                total += len(line)
+                if total > 500000:
+                    return False
+                if not line.startswith(b"data:"):
+                    continue
+                data = line[5:].strip()
+                if data == b"[DONE]":
+                    break
+                event = json.loads(data)
+                delta, citations = mod.parse_official_event(event, protocol)
+                text_seen |= isinstance(delta, str) and bool(delta.strip())
+                citation_seen |= bool(citations)
+                if protocol == "responses":
+                    tool_seen |= event.get("type") in ("response.web_search_call.searching",
+                                                      "response.web_search_call.completed")
+                else:
+                    choices = event.get("choices") or []
+                    tool_seen |= bool(choices and choices[0].get("server_tool_event"))
+        return text_seen and citation_seen and tool_seen
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        return False
+
+
+def atomic_code(path, data):
+    gate(path.is_file() and not path.is_symlink())
+    st = path.stat()
+    fd, temp = tempfile.mkstemp(prefix=".s3-webchat-", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chown(temp, st.st_uid, st.st_gid)
+        os.chmod(temp, stat.S_IMODE(st.st_mode))
+        os.replace(temp, path)
+    finally:
+        if os.path.exists(temp):
+            os.unlink(temp)
+
+
+def write_catalog(data, inode):
+    # File bind mount: must preserve inode; rename would leave running Docker
+    # mount on the old file even after a restart.
+    gate(not MODELS.is_symlink() and MODELS.stat().st_ino == inode)
+    fd = os.open(MODELS, os.O_WRONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd, "wb") as stream:
+        stream.truncate(0)
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
+    gate(MODELS.stat().st_ino == inode and MODELS.read_bytes() == data)
+
+
+def restart(pub):
+    pub.run(["docker", "restart", "--time", "8", pub.AUTH], timeout=45)
+
+
+def runtime(pub, original):
+    identities = pub.runtime_identities()
+    for name, value in original.items():
+        if name == pub.AUTH:
+            gate(identities[name][0] == value[0])
+        else:
+            gate(identities[name] == value)
+
+
+def publish_ui(pub, name, data):
+    if (pub.WEBUI / name).read_bytes() != data:
+        pub.atomic_publish(name, data)
+
+
+def restore(pub, old, catalog, inode, guards, identities):
+    atomic_code(SRC / "tools/ai/webui_text.py", old["tools/ai/webui_text.py"])
+    for name in ("app.css", "app.js", "index.html"):
+        publish_ui(pub, name, old["webui/" + name])
+    write_catalog(catalog, inode)
+    restart(pub)
+    pub.verify({n: old["webui/" + n] for n in ("index.html", "app.css", "app.js")})
+    runtime(pub, identities)
+    gate(version(pub) == OLD and protected(pub) == guards)
+    print("WEBCHAT_AUTO_ROLLBACK_PASS", flush=True)
+
+
+def main():
+    gate(os.geteuid() == 0)
+    pub_file = SRC / "tools/ai/webui_v3_publish.py"
+    gate(pub_file.is_file() and not pub_file.is_symlink())
+    pub = load(pub_file, "existing_guarded_v3_publisher")
+    gate(pub.SOURCE_COMMIT == "8ac66608fcbe4c7f7e9241e1c940773d040e25d8")
+    pub.assert_safe_files()
+    # The secret models catalog must really be the existing read-only file bind.
+    mounts = pub.inspect(pub.AUTH).get("Mounts", [])
+    gate(any(m.get("Source") == str(MODELS) and
+             m.get("Destination") == "/run/secrets/s3-webui-models.json" and
+             not m.get("RW", True) for m in mounts))
+    live = version(pub)
+    gate(live in (OLD, NEW))
+    if live == NEW:
+        pub.verify({f: (pub.WEBUI / f).read_bytes() for f in ("index.html","app.css","app.js")})
+        print("WEBCHAT_OFFICIAL_FEATURE_ALREADY_DEPLOYED_PASS", flush=True)
+        return
+    catalog, inode = private_catalog()
+    identities = pub.runtime_identities()
+    guards = protected(pub)
+    old = {rel: (SRC / rel).read_bytes() for rel in OLD}
+    old_ui = {f: old["webui/" + f] for f in ("index.html","app.css","app.js")}
+    pub.verify(old_ui, wait_seconds=6)
+    print("WEBCHAT_STABLE_BASELINE_PASS", flush=True)
+    files = get_sources(pub)
+    candidate = load_new(files["tools/ai/webui_text.py"])
+    items, models, modes = parse_config(candidate, catalog)
+    verified = []
+    for name, mode in modes:
+        model = dict(models[name], web_search=mode, vision=True)
+        if live_canary(candidate, model):
+            verified.append((name, mode))
+            print("WEBCHAT_REAL_SEARCH_AND_VISION_CANARY_PASS:" + name, flush=True)
+        else:
+            print("WEBCHAT_REAL_PROVIDER_CANARY_NOT_PASSED:" + name, flush=True)
+    if not verified:
+        raise Blocked("NO_REAL_PROVIDER_PASSED_SEARCH_AND_IMAGE")
+    allowed = dict(verified)
+    for item in items:
+        if item["id"] in allowed:
+            item["web_search"] = allowed[item["id"]]
+            item["vision"] = True
+    upgraded = (json.dumps(items, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    gate(len(upgraded) <= 16384)
+    candidate.validate_catalog(json.loads(upgraded))
+    print("WEBCHAT_OFFICIAL_UPSTREAM_VERIFIED_PASS", flush=True)
+    new_ui = {f: files["webui/" + f] for f in old_ui}
+    # Existing publisher manages 0600 backups, HTTP hash verification and
+    # atomic web assets. Additional private files join the SAME backup.
+    backup = pub.safe_backup(old_ui, new_ui)
+    for name, data in (("webui_text.py", old["tools/ai/webui_text.py"]),
+                       ("models.json", catalog)):
+        path = backup / name
+        with path.open("xb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        path.chmod(0o600)
+    print("WEBCHAT_BACKUP_PASS", flush=True)
+    changed = False
+    try:
+        gate(version(pub) == OLD and MODELS.read_bytes() == catalog)
+        gate(pub.runtime_identities() == identities and protected(pub) == guards)
+        changed = True
+        atomic_code(SRC / "tools/ai/webui_text.py", files["tools/ai/webui_text.py"])
+        for name in ("app.css", "app.js", "index.html"):
+            publish_ui(pub, name, new_ui[name])
+        write_catalog(upgraded, inode)
+        restart(pub)
+        pub.verify(new_ui, wait_seconds=24)
+        runtime(pub, identities)
+        gate(version(pub) == NEW and protected(pub) == guards)
+        gate(MODELS.read_bytes() == upgraded)
+        print("WEBCHAT_OFFICIAL_FEATURE_HTTP_PASS", flush=True)
+        print("WEBCHAT_AUTH_ONLY_RESTART_A03_A04_GATEWAY_VOICE_UNCHANGED_PASS", flush=True)
+        print("WEBCHAT_BACKUP_PATH=" + str(backup), flush=True)
+        print("WEBCHAT_OFFICIAL_RELEASE_SUCCESS", flush=True)
+    except Exception:
+        if changed:
+            try:
+                restore(pub, old, catalog, inode, guards, identities)
+            except Exception as error:
+                print("WEBCHAT_ROLLBACK_REQUIRES_REVIEW:" + type(error).__name__, flush=True)
+        raise
+
+
+def load_new(data):
+    with tempfile.NamedTemporaryFile(suffix=".py", delete=False) as tmp:
+        tmp.write(data)
+        path = tmp.name
+    try:
+        return load(path, "reviewed_webui_text")
+    finally:
+        os.unlink(path)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as error:
+        print("WEBCHAT_RELEASE_BLOCKED:" + type(error).__name__ + ":" +
+              (str(error) if isinstance(error, Blocked) else "SAFE_STOP"), flush=True)
+        sys.exit(1)
