@@ -107,7 +107,7 @@ class MockRelease(unittest.TestCase):
         self.stack.start()
         self.addCleanup(self.stack.stop)
         patches = [
-            mock.patch.object(release, "load", return_value=self.pub),
+            mock.patch.object(release, "load_existing_publisher", return_value=self.pub),
             mock.patch.object(release, "load_new", return_value=new_model),
             mock.patch.object(release, "get_sources", return_value=self.new),
             mock.patch.object(release, "live_canary", return_value=True),
@@ -115,6 +115,14 @@ class MockRelease(unittest.TestCase):
         ]
         for patch in patches: patch.start()
         self.addCleanup(lambda: [p.stop() for p in reversed(patches)])
+
+    def test_immutable_original_publisher_contract_is_pinned(self):
+        self.assertEqual(
+            "31a577588897629f71b07b58301fb67354f69db0",
+            release.OLD_PUBLISH_BLOB)
+        self.assertEqual(
+            "e11fa5c7dfa476ecb4497ed6372da1f3231744aa",
+            release.OLD_PUBLISH_COMMIT)
 
     def test_success_one_restart_and_ui_backend_catalog(self):
         release.main()
