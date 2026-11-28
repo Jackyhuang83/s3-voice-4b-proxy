@@ -13,6 +13,7 @@ spec = importlib.util.spec_from_file_location(
     "webchat_release", ROOT / "tools/ai/webchat_official_release.py")
 release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
+REAL_LIVE_CANARY = release.live_canary
 spec = importlib.util.spec_from_file_location(
     "webchat_text", ROOT / "tools/ai/webui_text.py")
 new_model = importlib.util.module_from_spec(spec)
@@ -146,7 +147,7 @@ class MockRelease(unittest.TestCase):
         upstream = mock.MagicMock()
         with mock.patch.object(release.urllib.request, "build_opener", return_value=upstream):
             upstream.open.return_value = FakeResponse(json.dumps(official).encode())
-            self.assertTrue(release.live_canary(new_model, model))
+            self.assertTrue(REAL_LIVE_CANARY(new_model, model))
             request = upstream.open.call_args.args[0]
             self.assertIn("x-goog-api-key", {k.lower() for k in request.headers})
             self.assertNotIn("Authorization", request.headers)
@@ -156,7 +157,7 @@ class MockRelease(unittest.TestCase):
             self.assertEqual("image/png", sent["input"][-1]["content"][1]["mime_type"])
             official["steps"][1]["content"][0]["annotations"] = []
             upstream.open.return_value = FakeResponse(json.dumps(official).encode())
-            self.assertFalse(release.live_canary(new_model, model))
+            self.assertFalse(REAL_LIVE_CANARY(new_model, model))
 
     def test_immutable_original_publisher_contract_is_pinned(self):
         self.assertEqual(
