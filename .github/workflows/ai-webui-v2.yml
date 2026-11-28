@@ -57,7 +57,11 @@ jobs:
           # Validate it in a frozen checkout, so a reviewed UI-only patch
           # cannot weaken original release safety/hash acceptance.
           frozen_v3=$(mktemp -d)
-          git archive 35a3cf5464b495d5d941c8bf53a6d2e4188b34b4 -- \
+          # Frozen stable release contains the publisher/test; the original
+          # asset-source commit precedes creation of those two files.
+          baseline_ref="${{ github.event.pull_request.base.sha }}"
+          if [ -z "$baseline_ref" ]; then baseline_ref="origin/release/s3-voice-ui-v3-20261128"; fi
+          git archive "$baseline_ref" -- \
             webui/index.html webui/app.css webui/app.js \
             tools/ai/webui_v3_publish.py tests/ai/test_webui_v3_publish.py | tar -x -C "$frozen_v3"
           (cd "$frozen_v3" && python3 -m unittest discover -s tests/ai -p 'test_webui_v3_publish.py' -v)
