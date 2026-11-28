@@ -123,7 +123,7 @@ def capability(entry):
     model = entry.get("model", "")
     if url.scheme != "https" or url.port not in (None, 443):
         return None
-    if url.hostname == "api.deepseek.com" and url.path.rstrip("/") in ("", "/v1") and model == "deepseek-flash":
+    if url.hostname == "api.deepseek.com" and url.path.rstrip("/") in ("", "/v1") and model in ("deepseek-flash", "deepseek-chat"):
         return "deepseek"
     if (url.hostname == "api.openai.com" and url.path.rstrip("/") in ("", "/v1")
             and isinstance(model, str) and
