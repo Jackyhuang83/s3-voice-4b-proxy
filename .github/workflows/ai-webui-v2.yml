@@ -61,6 +61,9 @@ jobs:
             webui/index.html webui/app.css webui/app.js \
             tools/ai/webui_v3_publish.py tests/ai/test_webui_v3_publish.py | tar -x -C "$frozen_v3"
           (cd "$frozen_v3" && python3 -m unittest discover -s tests/ai -p 'test_webui_v3_publish.py' -v)
+          # The revised guarded v3 publisher must independently pass against
+          # the new visual assets, verifying stable-to-new and rollback.
+          python3 -m unittest discover -s tests/ai -p 'test_webui_v3_publish.py' -v
           # The v2 publisher intentionally pins v2 blobs and MUST NOT be tested
           # against v3 assets. Verify it against the immutable reviewed v2 tree.
           frozen=$(mktemp -d)
