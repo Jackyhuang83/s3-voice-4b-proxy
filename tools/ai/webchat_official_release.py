@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Guarded WebChat search+image rollout. Reuses existing UI-v3 backup/probe/publish."""
 import importlib.util
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,8 @@ PRIVATE = BASE / "private"
 MODELS = PRIVATE / "models.json"
 COMMIT = "afe09e7ca5b7ba29e169977b8cb7a460dbf1e5e8"
 REPO = "Jackyhuang83/s3-voice-4b-proxy"
+OLD_PUBLISH_COMMIT = "e11fa5c7dfa476ecb4497ed6372da1f3231744aa"
+OLD_PUBLISH_BLOB = "31a577588897629f71b07b58301fb67354f69db0"
 OLD = {
     "webui/index.html": "27c3c74e83b9b7f386ddfeea285f7c05bf291f13",
     "webui/app.css": "4200c04066e60ab59cc4cf31c3a4fd2b9e0e0d1b",
@@ -49,6 +52,31 @@ def load(path, name):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def load_existing_publisher():
+    # The UI-v3 publisher was downloaded to /tmp in the last one-shot release
+    # and is NOT part of the original staged SOURCE_FILES. Reuse its immutable
+    # official reviewed GitHub blob, not an unverified local copy.
+    path = SRC / "tools/ai/webui_v3_publish.py"
+    if path.is_file() and not path.is_symlink():
+        data = path.read_bytes()
+    else:
+        uri = ("https://raw.githubusercontent.com/" + REPO + "/" +
+               OLD_PUBLISH_COMMIT + "/tools/ai/webui_v3_publish.py")
+        req = urllib.request.Request(uri, headers={"User-Agent": "S3-Voice-Pinned-UIv3-Reuse"})
+        with urllib.request.urlopen(req, timeout=25) as response:
+            gate(response.status == 200)
+            data = response.read(50001)
+    digest = hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
+    gate(0 < len(data) <= 50000 and digest == OLD_PUBLISH_BLOB)
+    with tempfile.NamedTemporaryFile(prefix="s3-original-publisher-", suffix=".py", delete=False) as tmp:
+        tmp.write(data)
+        filename = tmp.name
+    try:
+        return load(filename, "existing_guarded_v3_publisher")
+    finally:
+        os.unlink(filename)
 
 
 def version(pub):
@@ -219,9 +247,7 @@ def restore(pub, old, catalog, inode, guards, identities):
 
 def main():
     gate(os.geteuid() == 0)
-    pub_file = SRC / "tools/ai/webui_v3_publish.py"
-    gate(pub_file.is_file() and not pub_file.is_symlink())
-    pub = load(pub_file, "existing_guarded_v3_publisher")
+    pub = load_existing_publisher()
     gate(pub.SOURCE_COMMIT == "8ac66608fcbe4c7f7e9241e1c940773d040e25d8")
     pub.assert_safe_files()
     # The secret models catalog must really be the existing read-only file bind.
