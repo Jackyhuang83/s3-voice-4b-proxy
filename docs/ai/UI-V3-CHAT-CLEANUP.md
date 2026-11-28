@@ -19,3 +19,9 @@
 - `webui/app.css`: `.chat-head` 控件保持右侧排列；去掉 `textarea:focus-visible` 产生的内层矩形描边，同时保留其他可访问性焦点；
 - `tests/ai/test_webui_v2.py`: 添加本次两个 UI 合约回归；
 - `webui/app.js`、`webui/audio-ui.mjs`、`tools/ai/webui_text.py`、`tools/ai/webui_auth.py`、现有 Caddy/Cloudflare：**字节保持不变**。
+
+## 发布工具复用补充（P2 前记录）
+
+为避免再次要求用户手工覆盖文件、影响已经可用的网页，**直接复用现有经过 CI 的 `tools/ai/webui_v3_publish.py`**，只更新其不可变 Git 来源和新版 HTML/CSS 哈希，并补充稳定版哈希白名单门禁；脚本仍使用现成的私有备份、容器身份不变、现有 HTTP 真实响应验证及自动回滚机制。不会增加新的部署服务、容器或模型 API 调用，且不替换字节完全一致的 `webui/app.js`。
+
+原有 v3 发布器在其固定旧版本源码上单独运行回归；新发布器在当前候选新文件上运行回归。GitHub CI/真实 VPS/ Safari 的三层验收不得混淆。发布只允许从经过确认的原 UI v3 稳定三文件字节进入新 UI v3（其中仅 HTML、CSS 变化），发现线上自定义文件或容器状态不同，立即阻断。
