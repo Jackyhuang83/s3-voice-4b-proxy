@@ -28,3 +28,22 @@ GDGS 原则上各阶段 2–3 PR；本期只有两个紧密耦合、同一个 We
 - **成本**：GPT Web Search 有搜索调用费用；无显式打开「联网」开关不发工具；图片走模型视觉 token 计费。查询不成功要明确错误，不伪造实时消息和引用。
 - **安全**：每轮最大请求限制、白名单 MIME+图片魔数+base64、Owner/Origin 校验保留、私密 API key 不到浏览器、跨站图片 URL 禁止、敏感信息不写日志。服务端只回传文本及已验证的可公开来源（需按官方格式），不能以 HTML 插入内容。
 - **发布和回退**：现有 4B/语音、Cloudflare、Caddy 和文本服务稳定字节备份；新功能应作为可逆的 UI+Chat Broker 变更，不允许直接在线写私人 API key；CI PASS 不等于 VPS/真实 Safari PASS。
+
+
+## 配置使用说明：私人模型目录 opt-in（不得提交 API Key）
+
+现有模型条目可增加两种字段；默认省略时原有纯文字链路完全不变。
+
+- DeepSeek V4.1 Flash 官方服务端联网：新增 web_search: "deepseek"，且必须先确认模型为 deepseek-flash、官方联网工具可用。服务端执行搜索和网页抓取，不使用自写爬虫。
+- OpenAI 官方联网：新增 web_search: "openai_responses"，只能用于实际支持 Responses API 的模型与网关；OpenAI 官方工具调用可能收费。
+- 图片理解：新增 vision: true，仅适用于真实支持图片输入的模型。点击图片按钮后使用浏览器原生选择器和 Canvas 转成不超过 2MiB 的 JPEG 数据 URL，使用供应商官方输入字段传输。
+- 例如已配置的 DeepSeek 模型可在原条目结尾补充 ", \"web_search\": \"deepseek\", \"vision\": true"；**不能把第三方通用兼容网关自动当成支持这些工具的官方 API。**
+- 原先的 API Key、owner 密码、ModelAPI 配置不上传 GitHub，也不暴露给浏览器。模型列表只返回 web_search 和 vision 的布尔标志。
+- 对未配置能力的模型，网页仍显示「联网」「＋ 图片」按钮，但置灰并说明原因；已配置能力的模型默认点亮「联网」，用户可关闭以节省搜索调用费用。
+- 近期新闻验收必须检查真实服务端搜索及来源链接；仅看到模型回答“我搜索了”不算联网验收。
+- 现有私人模型目录如果由 WebAuth 在启动时加载，更新目录可能需要受控重启 WebAuth；在真实 VPS 隔离验收前不得擅自重启任何运行中服务。
+
+## 成本、验收、回退
+
+OpenAI 官方 Web Search 独立计费、视觉输入消耗模型 Token；DeepSeek Web Tools 截至 2026-11-29 官方说明工具本身不另计费用但模型 Token 计费。仅用 GitHub Mock 测试时不会调用真实模型。
+先验证官方工具模拟格式与 Safari/Chrome 浏览器，再在隔离环境尝试真实 provider endpoint 和模型 Key，再根据已验证的稳定版源文件/服务配置执行原子备份、部署/回退。任何失败停止、不降安全门禁。
