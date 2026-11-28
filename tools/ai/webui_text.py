@@ -342,7 +342,7 @@ def forward_text(handler):
         )
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
         try:
-            upstream = opener.open(req, timeout=20)
+            upstream = opener.open(req, timeout=75 if search else 20)
         except (OSError, urllib.error.HTTPError):
             return handler.deny(503)
         with upstream:
