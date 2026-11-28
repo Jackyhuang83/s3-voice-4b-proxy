@@ -150,7 +150,7 @@ class MockRelease(unittest.TestCase):
             def __enter__(self): return self
             def __exit__(self,*_): return False
             def __iter__(self):
-                yield ("data: "+json.dumps(self.body)+"\\n\\n").encode()
+                yield ("data: "+json.dumps(self.body)+"\n\n").encode()
         class Opener:
             def __init__(self,body): self.body=body
             def open(self,req,timeout):
