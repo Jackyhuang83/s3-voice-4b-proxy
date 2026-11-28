@@ -148,7 +148,7 @@ class MockRelease(unittest.TestCase):
             upstream.open.return_value = FakeResponse(json.dumps(official).encode())
             self.assertTrue(release.live_canary(new_model, model))
             request = upstream.open.call_args.args[0]
-            self.assertIn("x-goog-api-key", request.headers)
+            self.assertIn("x-goog-api-key", {k.lower() for k in request.headers})
             self.assertNotIn("Authorization", request.headers)
             sent = json.loads(request.data)
             self.assertEqual([{"type": "google_search"}], sent["tools"])
