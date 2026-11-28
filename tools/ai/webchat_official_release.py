@@ -123,6 +123,10 @@ def capability(entry):
     model = entry.get("model", "")
     if url.scheme != "https" or url.port not in (None, 443):
         return None
+    if (url.hostname == "generativelanguage.googleapis.com" and
+            url.path.rstrip("/") == "/v1beta/openai" and
+            isinstance(model, str) and re.fullmatch(r"gemini-[A-Za-z0-9._-]+", model)):
+        return "gemini_native"
     if url.hostname == "api.deepseek.com" and url.path.rstrip("/") in ("", "/v1") and model in ("deepseek-flash", "deepseek-chat"):
         return "deepseek"
     if (url.hostname == "api.openai.com" and url.path.rstrip("/") in ("", "/v1")
@@ -148,14 +152,16 @@ def live_canary(mod, model):
                "Search the web for a recent science news report, cite the source, "
                "and describe the attached tiny image in a few words."}
     url, payload, protocol = mod.build_official_request(model, [message], PNG, True)
-    payload["max_output_tokens" if protocol == "responses" else "max_tokens"] = 500
+    if protocol == "gemini_native":
+        payload["generationConfig"] = {"maxOutputTokens":500}
+    else:
+        payload["max_output_tokens" if protocol == "responses" else "max_tokens"] = 500
     req = urllib.request.Request(url,
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers={"Authorization": "Bearer " + model["api_key"],
-                 "Content-Type": "application/json", "Accept": "text/event-stream"},
+        headers=mod.official_request_headers(model, protocol),
         method="POST")
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), mod.NoRedirect())
-    text_seen = citation_seen = tool_seen = False
+    text_seen = citation_seen = tool_seen = suggestions_seen = False
     total = 0
     try:
         with opener.open(req, timeout=85) as resp:
@@ -177,10 +183,16 @@ def live_canary(mod, model):
                 if protocol == "responses":
                     tool_seen |= event.get("type") in ("response.web_search_call.searching",
                                                       "response.web_search_call.completed")
+                elif protocol == "gemini_native":
+                    choices = event.get("candidates") or []
+                    metadata = choices[0].get("groundingMetadata") if choices else {}
+                    tool_seen |= bool((metadata or {}).get("webSearchQueries"))
+                    suggestions_seen |= bool(mod.google_search_suggestions(event))
                 else:
                     choices = event.get("choices") or []
                     tool_seen |= bool(choices and choices[0].get("server_tool_event"))
-        return text_seen and citation_seen and tool_seen
+        return text_seen and citation_seen and tool_seen and (
+            protocol != "gemini_native" or suggestions_seen)
     except (OSError, ValueError, KeyError, TypeError, IndexError):
         return False
 
