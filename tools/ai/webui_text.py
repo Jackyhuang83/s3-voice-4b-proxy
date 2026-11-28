@@ -255,6 +255,7 @@ def build_official_request(model, messages, image_data=None, search=False):
                 model["model"] + ":streamGenerateContent?alt=sse", {
                     "contents": contents,
                     "tools": [{"google_search": {}}],
+                    "generationConfig": {"maxOutputTokens": 1024},
                 }, "gemini_native")
     if mode == "openai_responses":
         items = []
