@@ -32,7 +32,7 @@ const server = createServer((req, res) => {
   }
   if (pathname === "/webui/api/models") {
     return reply(res,200,JSON.stringify({models:[
-      {id:"GPT",label:"GPT"},{id:"DeepSeek",label:"DeepSeek"}
+      {id:"GPT",label:"GPT",web_search:true,vision:true},{id:"DeepSeek",label:"DeepSeek"}
     ]}));
   }
   if (pathname === "/webui/api/chat" && req.method === "POST") {
@@ -81,11 +81,17 @@ try {
     });
     const page=await context.newPage();
     const errors=[];
+    const chatPayloads=[];
+    page.on("request", req => {
+      if (req.url().endsWith("/webui/api/chat") && req.method() === "POST") {
+        try { chatPayloads.push(req.postDataJSON()); } catch {}
+      }
+    });
     page.on("pageerror",e=>errors.push(e.message));
     await page.goto(origin+"/webui/",{waitUntil:"networkidle"});
     await page.locator("#chatView").waitFor({state:"visible"});
     const state=await page.evaluate(() => {
-      const ids=["modelSelect","voiceButton","sendBtn","messageInput","newChatBtn"];
+      const ids=["modelSelect","voiceButton","sendBtn","messageInput","newChatBtn","imageButton","searchButton"];
       const bounds=Object.fromEntries(ids.map(id=>{
         const el=document.getElementById(id);
         const rect=el.getBoundingClientRect();
@@ -163,6 +169,27 @@ try {
     );
     assert.equal(await page.locator(".message.assistant").count(),1,
       "second question must render a fresh assistant turn after welcome removal");
+    // Official vision image format comes from browser-native picker/Canvas,
+    // not a custom upload service. Capture only synthetic local CI pixels.
+    assert.equal(await page.locator("#imageButton").isEnabled(),true);
+    assert.equal(await page.locator("#searchButton").getAttribute("aria-pressed"),"true");
+    await page.locator("#imageFileInput").setInputFiles({
+      name:"synthetic.png",mimeType:"image/png",
+      buffer:Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO6pD1sAAAAASUVORK5CYII=",
+        "base64")
+    });
+    await page.locator("#imagePreview").waitFor({state:"visible"});
+    await page.locator("#messageInput").fill("这张图是什么？");
+    await page.locator("#sendBtn").click();
+    await page.waitForFunction(
+      () => document.querySelectorAll(".message.assistant .bubble").length >= 2,
+      null, {timeout:10000});
+    const attached = chatPayloads.at(-1);
+    assert.equal(attached.search,true,"official search capability opted-in");
+    assert.match(attached.image_data,/^data:image\/jpeg;base64,/);
+    assert.equal(attached.messages.at(-1).content,"这张图是什么？");
+    assert.equal(await page.locator("#imagePreview").isHidden(),true);
     assert.deepEqual(errors,[],`page errors at ${width}`);
     snapshots.push(`${width}px: no overflow, collapsed accessible drawer + K/Escape/backdrop, SSE/copy/reset PASS`);
     await context.close();
