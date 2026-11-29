@@ -34,3 +34,17 @@
 - **验收区分：** 官方文档核实 ≠ GitHub CI ≠ 真实模型工具 + 图片验收 ≠ VPS HTTP/容器验收 ≠ iPhone Safari 最终体验。任何失败保留现有 UI v3。
 
 参考：https://www.w3.org/TR/CSP3/ ，https://aistudio.google.com/docs/google-search ，https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/frame-src 。
+
+## 生产 G3 修复：已验证的现有 broker 与真实回滚
+
+线上第一次尝试返回 `WEBCHAT_RELEASE_BLOCKED:Blocked:RELEASE_SAFETY_GATE_FAILED`；只读诊断进一步确认原稳定版 `index.html`、`app.css`、`app.js` 3 个文件准确匹配原始 SHA，而 `tools/ai/webui_text.py` 是不同版本。该脚本在发布前退出，尚未执行升级和重启。新增 Grounding 页面不存在是预期状态，不应作为独立故障进行试错。
+
+本修复保留原 `G0 20%/G1 45%/G2 25%/G3 10%` 路线，只追加一次 G3 兼容性修复 PR：
+
+- 接受 GitHub 历史中 **精确已审查** 的 P1、P2、PR #53、PR #54 版本 SHA，且必须同时满足静态 UI v3 全部原始 SHA；
+- 其他版本只有在 Python 完整 `ast.dump(...,include_attributes=False)` 与通过 Git Blob 校验的原始 broker 一致时才可视作仅注释/格式本地变动。用标准库解析 AST，不执行待检查代码；拒绝任何源码语义改动、未知导入、额外函数或模块常量；
+- 仍未知或不一致时输出 `UNREVIEWED_BROKER_SOURCE_BLOB:<git-blob-sha>`，不涉及 API key、设备身份、个人数据。保持生产不变，必须审计实际改动后才可放行；
+- 生产成功时预先备份原始完整字节并保护其他容器不变；发生 HTTP/认证失败时恢复 **真实 VPS 的原始 broker**，不再用仓库旧版 SHA 覆盖现场修复。
+- Gemini、OpenAI、DeepSeek 的实际官方密钥和网页能力仍须通过原真机前 `live_canary` 安全门禁；没有真实服务验收时不能宣称 100% 或正式上线。
+
+该修复仅触及既有发布脚本、发布 CI 和交接文档，不修改 WebChat 前端、后端服务源代码或 WebVoice/A03/A04。
