@@ -316,16 +316,25 @@ def capability(entry):
     model = entry.get("model", "")
     if url.scheme != "https" or url.port not in (None, 443):
         return None
+    # The previously configured owner-controlled HTTPS gateway is not
+    # assumed to provide any hosted tools. It is only a *canary candidate*;
+    # capability flags are written strictly after real upstream search,
+    # citation, and image input all pass.
+    existing_proxy = (url.hostname == "ai.vpsnat.com" and
+                      url.path.rstrip("/") == "/v1")
     if (url.hostname == "generativelanguage.googleapis.com" and
             url.path.rstrip("/") == "/v1beta/openai" and
             isinstance(model, str) and re.fullmatch(r"gemini-[A-Za-z0-9._-]+", model)):
         return "gemini_native"
-    if url.hostname == "api.deepseek.com" and url.path.rstrip("/") in ("", "/v1") and model in ("deepseek-flash", "deepseek-chat"):
-        return "deepseek"
-    if (url.hostname == "api.openai.com" and url.path.rstrip("/") in ("", "/v1")
-            and isinstance(model, str) and
+    if ((url.hostname == "api.deepseek.com" and
+         url.path.rstrip("/") in ("", "/v1")) or existing_proxy):
+        if model == "deepseek-flash":
+            return "deepseek"
+    if ((url.hostname == "api.openai.com" and
+         url.path.rstrip("/") in ("", "/v1")) or existing_proxy):
+        if (isinstance(model, str) and
             re.fullmatch(r"gpt-(4\.1|4o|5|6)(?:[.-][A-Za-z0-9.-]+)?", model)):
-        return "openai_responses"
+            return "openai_responses"
     return None
 
 
