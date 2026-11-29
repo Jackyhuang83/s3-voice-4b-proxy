@@ -160,15 +160,24 @@
     }
     bubble.parentElement.appendChild(group);
     if (typeof googleSuggestions === "string" && googleSuggestions.length <= 12288) {
-      // Google's full search-suggestion markup is isolated in a sandboxed
-      // child document; never inject provider HTML into the app's own DOM.
+      // A separately served same-origin document has its own CSP. srcdoc
+      // inherits the parent's strict style-src and breaks Google's chips.
+      // The sandbox has NO allow-same-origin; only a SHA256-pinned receiver
+      // executes in the child. Google CSS never enters WebChat's DOM.
       const frame = document.createElement("iframe");
       frame.className = "google-search-suggestions";
       frame.title = "Google Search 搜索建议";
-      frame.setAttribute("sandbox", "allow-popups allow-popups-to-escape-sandbox");
+      frame.setAttribute("sandbox", "allow-scripts allow-popups allow-popups-to-escape-sandbox");
       frame.setAttribute("referrerpolicy", "no-referrer");
-      frame.setAttribute("loading", "lazy");
-      frame.srcdoc = googleSuggestions;
+      frame.setAttribute("loading", "eager");
+      let delivered = false;
+      frame.addEventListener("load", () => {
+        if (delivered) return;
+        delivered = true;
+        frame.contentWindow?.postMessage(
+          {kind:"s3-google-grounding", html:googleSuggestions}, "*");
+      });
+      frame.src = "/webui/grounding-frame.html";
       bubble.parentElement.appendChild(frame);
     }
   }
