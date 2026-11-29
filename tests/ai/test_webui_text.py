@@ -6,6 +6,7 @@ import json
 import pathlib
 import threading
 import unittest
+from unittest import mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -32,7 +33,8 @@ class FakeProvider(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(length))
         except Exception:
             self.send_error(400); return
-        type(self).received.append((self.headers.get("Authorization"), body))
+        type(self).received.append((self.headers.get("Authorization"), body,
+                                    self.headers.get("User-Agent")))
         if (self.headers.get("Authorization") not in ("Bearer "+KEY_GPT, "Bearer "+KEY_DEEP) or
             body.get("stream") is not True):
             self.send_error(403);return
@@ -156,6 +158,28 @@ class WebUITextTests(unittest.TestCase):
         self.assertNotIn(KEY_GPT.encode(),body)
         self.assertNotIn(KEY_DEEP.encode(),body)
         self.assertNotIn(b"base_url",body)
+
+    def test_production_compatible_user_agent_and_90s_timeout(self):
+        original = textmod.urllib.request.build_opener
+        timeouts = []
+        class CaptureOpener:
+            def __init__(self, delegate):
+                self.delegate = delegate
+            def open(self, req, timeout=None):
+                timeouts.append(timeout)
+                return self.delegate.open(req, timeout=timeout)
+        with mock.patch.object(textmod.urllib.request, "build_opener",
+                               side_effect=lambda *a: CaptureOpener(original(*a))):
+            cookie = self.login()
+            status, _, body = self.text_call(cookie)
+        self.assertEqual(status, 200)
+        self.assertIn(b"data: [DONE]", body)
+        self.assertEqual(timeouts, [90])
+        self.assertEqual(FakeProvider.received[-1][2], "S3-Voice-WebUI/1.0")
+        headers = textmod.official_request_headers(
+            {"api_key": KEY_GPT}, "responses")
+        self.assertEqual(headers["User-Agent"], "S3-Voice-WebUI/1.0")
+        self.assertEqual(headers["Authorization"], "Bearer " + KEY_GPT)
 
     def test_20_multilingual_text_conversations_mock(self):
         cookie=self.login()
