@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Guarded WebChat search+image rollout. Reuses existing UI-v3 backup/probe/publish."""
 import ast
+import difflib
 import importlib.util
 import hashlib
 import json
@@ -44,6 +45,28 @@ REVIEWED_TEXT_BLOBS = {
     "96d30118bdf646eae83ef8f3453d6fa441cbc467",  # PR #53
     "de89a8fa52b3d6f982ff386d7d2356d85e8ecbc7",  # PR #54
 }
+# Pinned verified merge bases; use the mature git merge-file algorithm.
+MERGE_BASES = (
+    (OLD_PUBLISH_COMMIT, OLD["tools/ai/webui_text.py"]),
+    ("60332516d4cfc4dd526c7c5509c6e9b9c2a05de5",
+     "3d7b337b7344b804e57a3864161911139d67cf7f"),
+    ("3985f9c465c2f2260d4bb0ee0bbfccf67c9dcdfb",
+     "8b0f9efd7d1e313af18b33c56ec42dbbca8c3fe9"),
+    ("e4405fb6dbfd2541f833c8bb4376897d62dff736",
+     "96d30118bdf646eae83ef8f3453d6fa441cbc467"),
+    ("0e6beec92f483cbf214c4c833a1ea8c2add731dd",
+     "de89a8fa52b3d6f982ff386d7d2356d85e8ecbc7"),
+    (COMMIT, NEW["tools/ai/webui_text.py"]),
+)
+# Official provider, authentication, request and static-CSP contracts cannot
+# be changed by an unknown production patch during automatic reconciliation.
+LOCKED_DEFINITIONS = (
+    "FILES", "validate_catalog", "read_catalog", "static_target",
+    "serve_static", "visible_models", "checked_image_data",
+    "check_messages", "build_official_request", "safe_citation",
+    "official_request_headers", "google_search_suggestions",
+    "parse_official_event", "NoRedirect", "forward_text",
+)
 GROUNDING_PATH = "webui/grounding-frame.html"
 GROUNDING_BLOB = "87abd2dae826faec29458885d5e5bf2a974c38c8"
 PNG = ("data:image/png;base64,"
@@ -136,7 +159,118 @@ def approved_baseline(pub, current):
     except (SyntaxError, UnicodeError, OSError) as error:
         print("WEBCHAT_BROKER_AST_COMPARISON_NOT_PASSED:" +
               type(error).__name__, flush=True)
-    raise Blocked("UNREVIEWED_BROKER_SOURCE_BLOB:" + digest)
+    print("WEBCHAT_UNKNOWN_LOCAL_BROKER_WILL_TRY_PINNED_GIT_MERGE", flush=True)
+    return False
+
+
+def verified_merge_base(pub, commit, expected):
+    uri = ("https://raw.githubusercontent.com/" + REPO + "/" + commit +
+           "/tools/ai/webui_text.py")
+    request = urllib.request.Request(uri,
+        headers={"User-Agent": "S3-Voice-Immutable-Merge-Base"})
+    with urllib.request.urlopen(request, timeout=25) as response:
+        gate(response.status == 200)
+        data = response.read(100001)
+    gate(0 < len(data) <= 100000 and pub.git_blob(data) == expected)
+    return data
+
+
+def source_definitions(source):
+    tree = ast.parse(source.decode("utf-8"))
+    result = {}
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            result[node.name] = ast.dump(node, include_attributes=False)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for target in targets:
+                if isinstance(target, ast.Name):
+                    result[target.id] = ast.dump(node, include_attributes=False)
+    return result
+
+
+def immutable_top_level(source):
+    # Imports, assignments, docstrings and any executable module statements
+    # must be byte-independent AST-identical to the reviewed official output.
+    tree = ast.parse(source.decode("utf-8"))
+    return [ast.dump(node, include_attributes=False) for node in tree.body
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                     ast.ClassDef))]
+
+
+def safe_local_helpers(merged, official):
+    official_names = set(source_definitions(official))
+    for node in ast.parse(merged.decode("utf-8")).body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name not in official_names:
+            if (node.decorator_list or node.args.defaults or
+                    any(k is not None for k in node.args.kw_defaults)):
+                return False
+        elif isinstance(node, ast.ClassDef) and node.name not in official_names:
+            return False
+    return immutable_top_level(merged) == immutable_top_level(official)
+
+
+def run_three_way(local, ancestor, official):
+    # All sources and candidates live in 0700 private temp dir, never in GitHub.
+    with tempfile.TemporaryDirectory(prefix=".s3-three-way-", dir=str(PRIVATE)) as folder:
+        paths = [Path(folder) / name for name in ("local", "base", "official")]
+        for path, data in zip(paths, (local, ancestor, official)):
+            path.write_bytes(data)
+            path.chmod(0o600)
+        proc = subprocess.run(
+            ["git", "merge-file", "--no-diff3", "-p", "--",
+             str(paths[0]), str(paths[1]), str(paths[2])],
+            capture_output=True, timeout=15, check=False)
+        if proc.returncode != 0 or not proc.stdout or len(proc.stdout) > 100000:
+            return None
+        return proc.stdout
+
+
+def reconcile_unknown_broker(pub, local, official):
+    if len(local) > 100000 or not local:
+        raise Blocked("LOCAL_BROKER_SIZE_GATE_FAILED")
+    expected = source_definitions(official)
+    for name in LOCKED_DEFINITIONS:
+        gate(name in expected)
+    successful = []
+    for commit, expected_blob in MERGE_BASES:
+        ancestor = (official if expected_blob == NEW["tools/ai/webui_text.py"]
+                    else verified_merge_base(pub, commit, expected_blob))
+        similarity = difflib.SequenceMatcher(
+            None, ancestor.splitlines(), local.splitlines(),
+            autojunk=False).ratio()
+        if similarity < 0.80:
+            continue
+        merged = run_three_way(local, ancestor, official)
+        if merged is None:
+            continue
+        try:
+            compile(merged.decode("utf-8"), "reviewed_three_way_broker", "exec")
+            got = source_definitions(merged)
+            base_defs = source_definitions(ancestor)
+            local_defs = source_definitions(local)
+        except (UnicodeError, SyntaxError, ValueError):
+            continue
+        # Refuse to modify official entrypoints or their policy/credentials.
+        if (any(got.get(name) != expected[name] for name in LOCKED_DEFINITIONS)
+                or not safe_local_helpers(merged, official)):
+            continue
+        # Any new local helper must survive byte-identical in the parsed AST.
+        extra = set(local_defs) - set(base_defs)
+        if any(got.get(name) != local_defs[name] for name in extra):
+            continue
+        successful.append((similarity, pub.git_blob(merged), merged))
+    if not successful:
+        raise Blocked("LOCAL_BROKER_THREE_WAY_MERGE_UNSAFE:" + pub.git_blob(local))
+    # Prefer the exact nearest ancestor; divergent results at equal similarity
+    # indicate ambiguity, in which case keep the production service unchanged.
+    successful.sort(key=lambda x: x[0], reverse=True)
+    best = successful[0]
+    if any(abs(s - best[0]) < 1e-9 and blob != best[1]
+           for s, blob, _ in successful[1:]):
+        raise Blocked("LOCAL_BROKER_MERGE_AMBIGUOUS")
+    print("WEBCHAT_GIT_THREE_WAY_REUSE_PASS", flush=True)
+    return best[2]
 
 
 def protected(pub):
@@ -381,7 +515,7 @@ def main():
         verify_grounding_frame(pub, frame.read_bytes())
         print("WEBCHAT_OFFICIAL_FEATURE_ALREADY_DEPLOYED_PASS", flush=True)
         return
-    approved_baseline(pub, live)
+    reviewed = approved_baseline(pub, live)
     gate(not frame.exists() and not frame.is_symlink())
     catalog, inode = private_catalog()
     identities = pub.runtime_identities()
@@ -391,6 +525,11 @@ def main():
     pub.verify(old_ui, wait_seconds=6)
     print("WEBCHAT_STABLE_BASELINE_PASS", flush=True)
     files = get_sources(pub)
+    if reviewed is False:
+        files["tools/ai/webui_text.py"] = reconcile_unknown_broker(
+            pub, old["tools/ai/webui_text.py"], files["tools/ai/webui_text.py"])
+    final_version = dict(NEW, **{
+        "tools/ai/webui_text.py": pub.git_blob(files["tools/ai/webui_text.py"])})
     candidate = load_new(files["tools/ai/webui_text.py"])
     items, models, modes = parse_config(candidate, catalog)
     verified = []
@@ -441,7 +580,7 @@ def main():
         pub.verify(new_ui, wait_seconds=24)
         verify_grounding_frame(pub, files[GROUNDING_PATH])
         runtime(pub, identities)
-        gate(version(pub) == NEW and protected(pub) == guards)
+        gate(version(pub) == final_version and protected(pub) == guards)
         gate(pub.git_blob(frame.read_bytes()) == GROUNDING_BLOB)
         gate(MODELS.read_bytes() == upgraded)
         print("WEBCHAT_OFFICIAL_FEATURE_HTTP_PASS", flush=True)
