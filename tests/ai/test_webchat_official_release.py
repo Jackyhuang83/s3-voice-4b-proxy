@@ -259,7 +259,7 @@ class MockRelease(unittest.TestCase):
         (self.base / "src" / path).write_bytes(previous)
         release.main()
         merged = (self.base / "src" / path).read_bytes()
-        self.assertNotEqual(merged, self.new[path] if path in self.new else b"")
+        self.assertNotEqual(merged, (ROOT / path).read_bytes())
         self.assertIn(b"def _local_debug_hint():", merged)
         self.assertIn(b"def build_official_request(", merged)
         self.assertEqual(self.pub.restarts, 1)
