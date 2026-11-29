@@ -202,6 +202,39 @@ class MockRelease(unittest.TestCase):
         with mock.patch.object(release.urllib.request,"build_opener",return_value=Opener(event)):
             self.assertFalse(self.unpatched_live_canary(new_model,model))
 
+    def test_existing_owner_gateway_candidate_requires_real_tools(self):
+        proxy_gpt = {"model": "gpt-6",
+                     "base_url": "https://ai.vpsnat.com/v1"}
+        proxy_deepseek = {"model": "deepseek-flash",
+                          "base_url": "https://ai.vpsnat.com/v1"}
+        self.assertEqual(release.capability(proxy_gpt), "openai_responses")
+        self.assertEqual(release.capability(proxy_deepseek), "deepseek")
+        self.assertIsNone(release.capability(
+            dict(proxy_gpt, base_url="https://fake.ai.vpsnat.com/v1")))
+        self.assertIsNone(release.capability(
+            dict(proxy_gpt, base_url="https://ai.vpsnat.com/other")))
+        self.assertIsNone(release.capability(
+            dict(proxy_gpt, model="gemini-3.8-flash")))
+        data = [{
+            "id": "GPT", "label": "GPT", "model": "gpt-6",
+            "base_url": "https://ai.vpsnat.com/v1", "api_key": FAKE_KEY
+        }]
+        original = json.dumps(data).encode()
+        self.private.write_bytes(original)
+        with mock.patch.object(release, "live_canary", return_value=False):
+            with self.assertRaisesRegex(release.Blocked,
+                                        "NO_REAL_PROVIDER_PASSED"):
+                release.main()
+        self.assertEqual(self.pub.restarts, 0)
+        self.assertEqual(self.private.read_bytes(), original)
+        self.assertFalse((self.base / "private/backups").exists())
+        # A *real* tool+source+vision canary is the only path to upgrade.
+        release.main()
+        promoted = json.loads(self.private.read_bytes())
+        self.assertEqual(promoted[0]["web_search"], "openai_responses")
+        self.assertTrue(promoted[0]["vision"])
+        self.assertEqual(self.pub.restarts, 1)
+
     def test_success_one_restart_and_ui_backend_catalog(self):
         release.main()
         self.assertEqual(self.pub.restarts, 1)
