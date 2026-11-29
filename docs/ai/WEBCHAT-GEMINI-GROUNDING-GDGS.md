@@ -83,3 +83,9 @@ Git 官方成熟方案：https://git-scm.com/docs/git-merge-file ，本次没有
 - https://ai.google.dev/gemini-api/docs/google-search
 
 **CI 判定：** 本 PR 需原 WebChat Mock SSE、User-Agent/90 秒回归、官方工具映射、发布器可逆模拟测试全部通过方可合并。真实 VPS G3 仍为 0%，项目 90%。未经环境可证实不允许发布成功声明。
+
+### 已配置的私人兼容网关：仅作为官方工具候选（修订 G3 发布计划）
+
+原始配置中的 `https://ai.vpsnat.com/v1` 是现有已信任的模型 API 网关，因此可以复用用户**已有的私有目录条目**进行只读发布前能力测试，无须复制密钥到新文件或 GitHub。严格限制 HTTPS 主机与 `/v1` 路径（子域名或其他路径不得匹配）。GPT 型号尝试标准 Responses `web_search`，DeepSeek Flash 型号尝试官方 Chat Completions 托管搜索，**只有真实返回文本、来源引用、供应商工具调用证据且成功处理图片，才在原模型条目中持久化能力标志**。否则保留全部原始配置并在修改容器前停止。没有提供任何理由认为代理必然支持这些工具，更不能使用该通道伪装 Gemini 原生 Google Grounding；Gemini 必须另有官方原生 API 地址和密钥。
+
+这不是为第三方重新开发搜索功能，只是对已经配置的同一个 HTTP API 主机使用对应供应商的成熟原生协议，验证实际是否透传；不通过则完全不升级。
