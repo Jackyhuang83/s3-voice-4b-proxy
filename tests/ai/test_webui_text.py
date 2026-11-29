@@ -246,7 +246,8 @@ class WebUITextTests(unittest.TestCase):
         self.assertIn(b"https://news.example/test",reply)
         self.assertTrue(reply.endswith(b"data: [DONE]\n\n"))
         self.assertEqual(1,len(FakeProvider.received))
-        auth,provider=FakeProvider.received[0]
+        auth,provider,user_agent=FakeProvider.received[0]
+        self.assertEqual(user_agent, "S3-Voice-WebUI/1.0")
         self.assertEqual("Bearer "+KEY_DEEP,auth)
         self.assertEqual(["deepseek_web_search","deepseek_read_url"],
                          [x["type"] for x in provider["tools"]])
