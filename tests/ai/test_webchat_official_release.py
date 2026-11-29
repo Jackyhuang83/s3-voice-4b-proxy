@@ -116,6 +116,11 @@ class MockRelease(unittest.TestCase):
             mock.patch.object(release, "get_sources", return_value=self.new),
             mock.patch.object(release, "verified_legacy_broker",
                               return_value=self.old["tools/ai/webui_text.py"]),
+            mock.patch.object(release, "verified_merge_base",
+                              side_effect=lambda pub, commit, expected:
+                                  subprocess.check_output(
+                                      ["git", "show", commit + ":tools/ai/webui_text.py"],
+                                      cwd=ROOT)),
             mock.patch.object(release, "live_canary", return_value=True),
             mock.patch.object(release, "verify_grounding_frame", return_value=None),
             mock.patch.object(release.os, "geteuid", return_value=0),
@@ -247,12 +252,51 @@ class MockRelease(unittest.TestCase):
         self.assertEqual((self.base / "private/backups/ui-v3/webui_text.py").read_bytes(),
                          previous)
 
+    def test_three_way_preserves_local_helper_and_official_code(self):
+        path = "tools/ai/webui_text.py"
+        previous = (self.old[path] +
+                    b"\n\ndef _local_debug_hint():\n    return \'kept-via-git\'\n")
+        (self.base / "src" / path).write_bytes(previous)
+        release.main()
+        merged = (self.base / "src" / path).read_bytes()
+        self.assertNotEqual(merged, self.new[path] if path in self.new else b"")
+        self.assertIn(b"def _local_debug_hint():", merged)
+        self.assertIn(b"def build_official_request(", merged)
+        self.assertEqual(self.pub.restarts, 1)
+        self.assertEqual((self.base / "private/backups/ui-v3/webui_text.py").read_bytes(),
+                         previous)
+
+    def test_three_way_failure_restores_unknown_original_bytes(self):
+        path = "tools/ai/webui_text.py"
+        previous = self.old[path] + b"\n\ndef _local_debug_hint():\n    return 101\n"
+        (self.base / "src" / path).write_bytes(previous)
+        self.pub.fail_after = True
+        with self.assertRaisesRegex(RuntimeError, "SIMULATED_GATEWAY"):
+            release.main()
+        self.assertEqual((self.base / "src" / path).read_bytes(), previous)
+        self.assertEqual(self.pub.restarts, 2)
+        self.assertFalse((self.pub.WEBUI / "grounding-frame.html").exists())
+        self.assertEqual(self.private.read_bytes(), self.catalog)
+
+    def test_three_way_rejects_modified_auth_handler_without_restart(self):
+        path = "tools/ai/webui_text.py"
+        previous = self.old[path].replace(
+            b"def forward_text(handler):",
+            b"def forward_text(handler):\n    print(\'modified auth flow\')", 1)
+        self.assertNotEqual(previous, self.old[path])
+        (self.base / "src" / path).write_bytes(previous)
+        with self.assertRaisesRegex(release.Blocked, "LOCAL_BROKER_THREE_WAY_MERGE_UNSAFE"):
+            release.main()
+        self.assertEqual((self.base / "src" / path).read_bytes(), previous)
+        self.assertEqual(self.pub.restarts, 0)
+        self.assertFalse((self.base / "private/backups").exists())
+
     def test_unreviewed_semantic_broker_change_blocks_without_backup_or_restart(self):
         path = "tools/ai/webui_text.py"
         modified = self.old[path] + b"\nunsafe_new_broker_logic = True\n"
         (self.base / "src" / path).write_bytes(modified)
         with self.assertRaisesRegex(release.Blocked,
-                                    "UNREVIEWED_BROKER_SOURCE_BLOB:" + blob(modified)):
+                                    "LOCAL_BROKER_THREE_WAY_MERGE_UNSAFE:" + blob(modified)):
             release.main()
         self.assertEqual((self.base / "src" / path).read_bytes(), modified)
         self.assertEqual(self.pub.restarts, 0)
