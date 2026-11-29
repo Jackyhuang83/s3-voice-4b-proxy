@@ -1,5 +1,0 @@
-.env.private
-.env
-*.db
-*.sqlite
-*.sqlite3
