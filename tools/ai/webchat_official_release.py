@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Guarded WebChat search+image rollout. Reuses existing UI-v3 backup/probe/publish."""
+import ast
 import importlib.util
 import hashlib
 import json
@@ -32,6 +33,16 @@ NEW = {
     "webui/app.css": "d6010e4f83b0bb2e02af30288b235e324b473db1",
     "webui/app.js": "e5f8150b83f94d2a2132fac124c255737c858ec0",
     "tools/ai/webui_text.py": "fa9794f0f94b3fc4bf8dab4eab8801bf68231263",
+}
+# Exact reviewed previous broker blobs; no unknown server-side edits are overwritten.
+# Early P1 and the merged GPT/DeepSeek/Gemini PR versions are in the same
+# repository history. These are compat *input* baselines, not output assets.
+REVIEWED_TEXT_BLOBS = {
+    OLD["tools/ai/webui_text.py"],
+    "3d7b337b7344b804e57a3864161911139d67cf7f",  # original P1
+    "8b0f9efd7d1e313af18b33c56ec42dbbca8c3fe9",  # Opus P2
+    "96d30118bdf646eae83ef8f3453d6fa441cbc467",  # PR #53
+    "de89a8fa52b3d6f982ff386d7d2356d85e8ecbc7",  # PR #54
 }
 GROUNDING_PATH = "webui/grounding-frame.html"
 GROUNDING_BLOB = "87abd2dae826faec29458885d5e5bf2a974c38c8"
@@ -83,6 +94,49 @@ def load_existing_publisher():
 
 def version(pub):
     return {p: pub.git_blob((SRC / p).read_bytes()) for p in OLD}
+
+
+def verified_legacy_broker(pub):
+    # AST-equivalence is accepted only against this pinned byte-reviewed file.
+    # No remote search, no serving unknown source, and no arbitrary diff allowlist.
+    uri = ("https://raw.githubusercontent.com/" + REPO + "/" +
+           OLD_PUBLISH_COMMIT + "/tools/ai/webui_text.py")
+    req = urllib.request.Request(uri, headers={"User-Agent": "S3-Voice-Legacy-Source-Audit"})
+    with urllib.request.urlopen(req, timeout=25) as response:
+        gate(response.status == 200)
+        data = response.read(100001)
+    gate(0 < len(data) <= 100000 and
+         pub.git_blob(data) == OLD["tools/ai/webui_text.py"])
+    return data
+
+
+def approved_baseline(pub, current):
+    # The front-end must remain the *exact* reviewed stable UI v3.
+    for path in ("webui/index.html", "webui/app.css", "webui/app.js"):
+        if current.get(path) != OLD[path]:
+            raise Blocked("UNREVIEWED_STABLE_UI_FILE:" + path)
+    path = SRC / "tools/ai/webui_text.py"
+    if not path.is_file() or path.is_symlink():
+        raise Blocked("BROKER_SOURCE_MISSING_OR_SYMLINK")
+    digest = current["tools/ai/webui_text.py"]
+    if digest in REVIEWED_TEXT_BLOBS:
+        print("WEBCHAT_REVIEWED_LEGACY_BROKER_PASS", flush=True)
+        return
+    # Optional local comment/format-only changes are acceptable only when
+    # Python's complete parsed AST is identical to pinned official old code.
+    # This verifies behavior without running unknown VPS source code.
+    try:
+        remote_ast = ast.dump(ast.parse(verified_legacy_broker(pub).decode("utf-8")),
+                              include_attributes=False)
+        current_ast = ast.dump(ast.parse(path.read_text(encoding="utf-8")),
+                               include_attributes=False)
+        if current_ast == remote_ast:
+            print("WEBCHAT_AST_EQUIVALENT_LEGACY_BROKER_PASS", flush=True)
+            return
+    except (SyntaxError, UnicodeError, OSError) as error:
+        print("WEBCHAT_BROKER_AST_COMPARISON_NOT_PASSED:" +
+              type(error).__name__, flush=True)
+    raise Blocked("UNREVIEWED_BROKER_SOURCE_BLOB:" + digest)
 
 
 def protected(pub):
@@ -292,7 +346,7 @@ finally:
     gate("script-src 'sha256-zc5hdDJbtQatKY/ewR6HF/yNP802ZzkGbyRuIAwtskk='" in result["csp"])
 
 
-def restore(pub, old, catalog, inode, guards, identities):
+def restore(pub, old, catalog, inode, guards, identities, original_version):
     frame = pub.WEBUI / "grounding-frame.html"
     if frame.is_file() and not frame.is_symlink():
         gate(pub.git_blob(frame.read_bytes()) == GROUNDING_BLOB)
@@ -304,7 +358,7 @@ def restore(pub, old, catalog, inode, guards, identities):
     restart(pub)
     pub.verify({n: old["webui/" + n] for n in ("index.html", "app.css", "app.js")})
     runtime(pub, identities)
-    gate(version(pub) == OLD and protected(pub) == guards)
+    gate(version(pub) == original_version and protected(pub) == guards)
     print("WEBCHAT_AUTO_ROLLBACK_PASS", flush=True)
 
 
@@ -319,7 +373,6 @@ def main():
              m.get("Destination") == "/run/secrets/s3-webui-models.json" and
              not m.get("RW", True) for m in mounts))
     live = version(pub)
-    gate(live in (OLD, NEW))
     frame = pub.WEBUI / "grounding-frame.html"
     if live == NEW:
         gate(frame.is_file() and not frame.is_symlink() and
@@ -328,6 +381,7 @@ def main():
         verify_grounding_frame(pub, frame.read_bytes())
         print("WEBCHAT_OFFICIAL_FEATURE_ALREADY_DEPLOYED_PASS", flush=True)
         return
+    approved_baseline(pub, live)
     gate(not frame.exists() and not frame.is_symlink())
     catalog, inode = private_catalog()
     identities = pub.runtime_identities()
@@ -373,7 +427,7 @@ def main():
     print("WEBCHAT_BACKUP_PASS", flush=True)
     changed = False
     try:
-        gate(version(pub) == OLD and MODELS.read_bytes() == catalog)
+        gate(version(pub) == live and MODELS.read_bytes() == catalog)
         gate(pub.runtime_identities() == identities and protected(pub) == guards)
         changed = True
         atomic_code(SRC / "tools/ai/webui_text.py", files["tools/ai/webui_text.py"])
@@ -397,7 +451,7 @@ def main():
     except Exception:
         if changed:
             try:
-                restore(pub, old, catalog, inode, guards, identities)
+                restore(pub, old, catalog, inode, guards, identities, live)
             except Exception as error:
                 print("WEBCHAT_ROLLBACK_REQUIRES_REVIEW:" + type(error).__name__, flush=True)
         raise
