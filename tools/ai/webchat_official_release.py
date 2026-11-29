@@ -572,7 +572,7 @@ try:
     if stream.status != 200 or "text/event-stream" not in stream.getheader("Content-Type",""):
         sys.exit(15)
     text_ok = source_ok = done_ok = False
-    image_ok = False
+    deltas = []
     total = 0
     for line in stream:
         total += len(line)
@@ -589,13 +589,14 @@ try:
             sys.exit(16)
         if isinstance(event.get("delta"), str):
             text_ok |= bool(event["delta"].strip())
-            image_ok |= any(color in event["delta"].lower()
-                            for color in ("blue", "蓝", "青色"))
+            deltas.append(event["delta"])
 
         sources = event.get("sources",[])
         source_ok |= any(isinstance(x,dict) and
                          isinstance(x.get("url"),str) and
                          x["url"].startswith("https://") for x in sources)
+    image_text = "".join(deltas).lower()
+    image_ok = any(color in image_text for color in ("blue", "蓝", "青色"))
     if not (text_ok and source_ok and done_ok and image_ok):
         sys.exit(17)
     print("WEBCHAT_OWNER_AUTH_SEARCH_IMAGE_SSE_PASS",flush=True)
