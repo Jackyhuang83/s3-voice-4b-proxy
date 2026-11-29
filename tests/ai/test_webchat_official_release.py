@@ -114,6 +114,8 @@ class MockRelease(unittest.TestCase):
             mock.patch.object(release, "load_existing_publisher", return_value=self.pub),
             mock.patch.object(release, "load_new", return_value=new_model),
             mock.patch.object(release, "get_sources", return_value=self.new),
+            mock.patch.object(release, "verified_legacy_broker",
+                              return_value=self.old["tools/ai/webui_text.py"]),
             mock.patch.object(release, "live_canary", return_value=True),
             mock.patch.object(release, "verify_grounding_frame", return_value=None),
             mock.patch.object(release.os, "geteuid", return_value=0),
@@ -208,6 +210,54 @@ class MockRelease(unittest.TestCase):
         self.assertEqual((backup / "models.json").read_bytes(), self.catalog)
         self.assertEqual((backup / "webui_text.py").read_bytes(),
                          self.old["tools/ai/webui_text.py"])
+
+    def test_reviewed_prior_pr53_broker_is_upgraded_without_reverting_frontend(self):
+        path = "tools/ai/webui_text.py"
+        previous = subprocess.check_output(
+            ["git", "show", "e4405fb6dbfd2541f833c8bb4376897d62dff736:" + path],
+            cwd=ROOT)
+        self.assertEqual(blob(previous), "96d30118bdf646eae83ef8f3453d6fa441cbc467")
+        (self.base / "src" / path).write_bytes(previous)
+        release.main()
+        self.assertEqual(self.pub.restarts, 1)
+        self.assertEqual(release.version(self.pub), release.NEW)
+        self.assertEqual((self.base / "private/backups/ui-v3/webui_text.py").read_bytes(),
+                         previous)
+
+    def test_reviewed_prior_broker_rollback_restores_exact_vps_version(self):
+        path = "tools/ai/webui_text.py"
+        previous = subprocess.check_output(
+            ["git", "show", "e4405fb6dbfd2541f833c8bb4376897d62dff736:" + path],
+            cwd=ROOT)
+        (self.base / "src" / path).write_bytes(previous)
+        self.pub.fail_after = True
+        with self.assertRaisesRegex(RuntimeError, "SIMULATED_GATEWAY"):
+            release.main()
+        self.assertEqual((self.base / "src" / path).read_bytes(), previous)
+        self.assertEqual(self.pub.restarts, 2)
+        self.assertFalse((self.pub.WEBUI / "grounding-frame.html").exists())
+        self.assertEqual(self.private.read_bytes(), self.catalog)
+
+    def test_only_ast_identical_local_comment_is_accepted(self):
+        path = "tools/ai/webui_text.py"
+        previous = self.old[path] + b"\n# nonfunctional server-local note\n"
+        (self.base / "src" / path).write_bytes(previous)
+        release.main()
+        self.assertEqual(self.pub.restarts, 1)
+        self.assertEqual((self.base / "private/backups/ui-v3/webui_text.py").read_bytes(),
+                         previous)
+
+    def test_unreviewed_semantic_broker_change_blocks_without_backup_or_restart(self):
+        path = "tools/ai/webui_text.py"
+        modified = self.old[path] + b"\nunsafe_new_broker_logic = True\n"
+        (self.base / "src" / path).write_bytes(modified)
+        with self.assertRaisesRegex(release.Blocked,
+                                    "UNREVIEWED_BROKER_SOURCE_BLOB:" + blob(modified)):
+            release.main()
+        self.assertEqual((self.base / "src" / path).read_bytes(), modified)
+        self.assertEqual(self.pub.restarts, 0)
+        self.assertEqual(self.private.read_bytes(), self.catalog)
+        self.assertFalse((self.base / "private/backups").exists())
 
     def test_no_real_provider_pass_means_no_changes(self):
         with mock.patch.object(release, "live_canary", return_value=False):
