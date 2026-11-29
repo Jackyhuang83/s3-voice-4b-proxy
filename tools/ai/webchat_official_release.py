@@ -19,7 +19,7 @@ BASE = Path("/opt/s3-voice-webui")
 SRC = BASE / "src"
 PRIVATE = BASE / "private"
 MODELS = PRIVATE / "models.json"
-COMMIT = "8e73cc6d680893c700c3328e43072471de49ba3b"
+COMMIT = "b9d2f999c1276701169ca58f4671ba0670d925e7"
 REPO = "Jackyhuang83/s3-voice-4b-proxy"
 OLD_PUBLISH_COMMIT = "e11fa5c7dfa476ecb4497ed6372da1f3231744aa"
 OLD_PUBLISH_BLOB = "31a577588897629f71b07b58301fb67354f69db0"
@@ -33,7 +33,7 @@ NEW = {
     "webui/index.html": "8456bc0a97f763c0fb6f6332a649777fca4cac9f",
     "webui/app.css": "d6010e4f83b0bb2e02af30288b235e324b473db1",
     "webui/app.js": "e5f8150b83f94d2a2132fac124c255737c858ec0",
-    "tools/ai/webui_text.py": "fa9794f0f94b3fc4bf8dab4eab8801bf68231263",
+    "tools/ai/webui_text.py": "ab7f73e765a5e1bf667f27c97dbf298d42742ff0",
 }
 # Exact reviewed previous broker blobs; no unknown server-side edits are overwritten.
 # Early P1 and the merged GPT/DeepSeek/Gemini PR versions are in the same
@@ -524,15 +524,22 @@ def main():
     old_ui = {f: old["webui/" + f] for f in ("index.html","app.css","app.js")}
     pub.verify(old_ui, wait_seconds=6)
     print("WEBCHAT_STABLE_BASELINE_PASS", flush=True)
+    print("WEBCHAT_RELEASE_GATE=REVIEWED_ASSET_DOWNLOAD", flush=True)
     files = get_sources(pub)
+    print("WEBCHAT_REVIEWED_ASSETS_VERIFIED_PASS", flush=True)
     if reviewed is False:
+        print("WEBCHAT_RELEASE_GATE=LOCAL_BROKER_RECONCILIATION", flush=True)
         files["tools/ai/webui_text.py"] = reconcile_unknown_broker(
             pub, old["tools/ai/webui_text.py"], files["tools/ai/webui_text.py"])
     final_version = dict(NEW, **{
         "tools/ai/webui_text.py": pub.git_blob(files["tools/ai/webui_text.py"])})
     candidate = load_new(files["tools/ai/webui_text.py"])
+    print("WEBCHAT_RELEASE_GATE=DIRECT_PROVIDER_CAPABILITY", flush=True)
     items, models, modes = parse_config(candidate, catalog)
+    print("WEBCHAT_DIRECT_PROVIDER_CAPABILITY_PASS:" + str(len(modes)),
+          flush=True)
     verified = []
+    print("WEBCHAT_RELEASE_GATE=REAL_OFFICIAL_MODEL_CANARY", flush=True)
     for name, mode in modes:
         model = dict(models[name], web_search=mode, vision=True)
         if live_canary(candidate, model):
