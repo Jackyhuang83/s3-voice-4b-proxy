@@ -1,0 +1,38 @@
+name: Enforce full homemade WebUI removal
+
+on:
+  pull_request:
+  push:
+    branches:
+      - 'release/s3-voice-ui-v3-20261128'
+
+jobs:
+  no-homegrown-webui:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fail on any leftover homemade WebUI/search/image/voice files
+        shell: bash
+        run: |
+          set -euo pipefail
+          leftovers="$(git ls-files | grep -E '^(webui/|deploy/ai/webui/|tools/ai/webui|tools/ai/webchat_official|tests/ai/test_webui|tests/ai/test_webchat|tests/ai/webui_fake_voice|\.github/workflows/ai-webui|\.github/workflows/ai-webchat|docs/ai/(P[12]-WEBUI|UI-V|WEBCHAT-|WEBUI-))' || true)"
+          if [ -n "$leftovers" ]; then
+            echo "FAIL: homemade WebUI files still tracked"
+            echo "$leftovers"
+            exit 1
+          fi
+          test -f deploy/openwebui/compose.yaml
+          echo NO_HOMEMADE_WEBUI_FILES_PASS
+      - name: Protect production XiaoZhi A03/A04 and native voice source hashes
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git hash-object tools/ai/a03-server.sh)" = 6e77c603957032b2aa2e0815061c0a61726611e2
+          test "$(git hash-object tools/ai/a04-edge.sh)" = de8ce0a8e01bf0ac09036ec21e5efb5e3750a061
+          test "$(git hash-object tools/ai/a05-config.py)" = 2b3ac79333369360aa5c514f73d1d64567232816
+          test "$(git hash-object tools/ai/a06-voice.sh)" = a9bcd0e39d8a1276fb4f3d8b577cf28e20ff6662
+          test -f deploy/ai/a03/docker-compose.yml
+          test -f deploy/ai/a04/docker-compose.yml
+          echo A03_A04_4B_PROTECTED_SOURCES_PASS
