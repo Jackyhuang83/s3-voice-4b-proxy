@@ -64,3 +64,28 @@
 - GitHub CI 覆盖三方合并后的本地辅助函数保留、认证函数更改禁止、恶意顶层赋值禁止、HTTP失败后严格回滚。生产仍须用户唯一一次执行，因本会话没有 VPS 终端连接；若无法无损合并就永久保留稳定环境，不再引导反复盲试。
 
 Git 官方成熟方案：https://git-scm.com/docs/git-merge-file ，本次没有自研三方合并算法，也没有改写现有 WebChat/语音实现。
+
+## G3 后端原有行为保护与真实发布门禁（2026-11-29）
+
+在连续三次只读安全停止后，确认不能通过无限添加 Git 合并算法保证生产可用。当前无法连接 VPS，也没有读取 `79926dd0967…` 开头的真实后端内容或私有模型目录；仍禁止生产部署。
+
+本次 G3 源码侧最小修复（一个 PR）：
+
+1. 对齐已经验证过的 VPS 普通文字 API 行为：固定 `User-Agent: S3-Voice-WebUI/1.0`，正常问答恢复既有 **90 秒**上游请求超时；官方联网搜索单独 120 秒。不修改兼容 `/v1/chat/completions` 请求体、已有 20 回合 SSE、WebAuth 权限和语音。
+2. 仅重用 DeepSeek 官方 `deepseek_web_search`/ `deepseek_read_url`、OpenAI 官方 Responses `web_search`、Google 原生 `generateContent` + `google_search`；**不推断第三方兼容路由具备这些专有工具**。仅当私有目录已含合法的直连供应商配置且真实官方 canary 通过时启用搜索/vision。若没有，安全停止，不自动替换用户原模型配置。
+3. 在原只读预检与发布器加入不泄露 key 的阶段标识（已验证资产下载 / 本地代码兼容 / 官方直连模型检查 / 真实 canary），避免下次出现只有 `Blocked` 但看不出是哪一步。不再要求用户反复手动测试。
+4. 保持生产原文件字节备份、Caddy/Cloudflare/A03/A04/WebVoice 不变；自动代码合并仍需无冲突 + 严格安全检查。该过程只能证明源代码兼容性，**不能替代缺失的真实现场源码审计和供应商认证**。
+
+参考官方文档：
+- https://api-docs.deepseek.com/guides/web_tools/
+- https://api-docs.deepseek.com/guides/vision/
+- https://platform.openai.com/docs/guides/tools-web-search
+- https://ai.google.dev/gemini-api/docs/google-search
+
+**CI 判定：** 本 PR 需原 WebChat Mock SSE、User-Agent/90 秒回归、官方工具映射、发布器可逆模拟测试全部通过方可合并。真实 VPS G3 仍为 0%，项目 90%。未经环境可证实不允许发布成功声明。
+
+### 已配置的私人兼容网关：仅作为官方工具候选（修订 G3 发布计划）
+
+原始配置中的 `https://ai.vpsnat.com/v1` 是现有已信任的模型 API 网关，因此可以复用用户**已有的私有目录条目**进行只读发布前能力测试，无须复制密钥到新文件或 GitHub。严格限制 HTTPS 主机与 `/v1` 路径（子域名或其他路径不得匹配）。GPT 型号尝试标准 Responses `web_search`，DeepSeek Flash 型号尝试官方 Chat Completions 托管搜索，**只有真实返回文本、来源引用、供应商工具调用证据且成功处理图片，才在原模型条目中持久化能力标志**。否则保留全部原始配置并在修改容器前停止。没有提供任何理由认为代理必然支持这些工具，更不能使用该通道伪装 Gemini 原生 Google Grounding；Gemini 必须另有官方原生 API 地址和密钥。
+
+这不是为第三方重新开发搜索功能，只是对已经配置的同一个 HTTP API 主机使用对应供应商的成熟原生协议，验证实际是否透传；不通过则完全不升级。

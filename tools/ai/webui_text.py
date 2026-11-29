@@ -319,7 +319,8 @@ def safe_citation(annotation):
 
 
 def official_request_headers(model, protocol):
-    headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
+    headers = {"Content-Type": "application/json", "Accept": "text/event-stream",
+               "User-Agent": "S3-Voice-WebUI/1.0"}
     if protocol == "gemini_native":
         headers["x-goog-api-key"] = model["api_key"]
     else:
@@ -429,7 +430,9 @@ def forward_text(handler):
         )
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
         try:
-            upstream = opener.open(req, timeout=75 if search else 20)
+            # Keep the previously working production latency allowance for
+            # OpenAI-compatible providers. Search/vision can take longer.
+            upstream = opener.open(req, timeout=120 if search else 90)
         except (OSError, urllib.error.HTTPError):
             return handler.deny(503)
         with upstream:
