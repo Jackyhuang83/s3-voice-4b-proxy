@@ -23,6 +23,7 @@ FILES = {
     "/webui/": ("index.html", "text/html; charset=utf-8"),
     "/webui/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/webui/app.css": ("app.css", "text/css; charset=utf-8"),
+    "/webui/grounding-frame.html": ("grounding-frame.html", "text/html; charset=utf-8"),
     "/webui/audio-opus.mjs": ("audio-opus.mjs", "text/javascript; charset=utf-8"),
     "/webui/audio-ui.mjs": ("audio-ui.mjs", "text/javascript; charset=utf-8"),
     "/webui/audio-worklet.js": ("audio-worklet.js", "text/javascript; charset=utf-8"),
@@ -150,12 +151,24 @@ def serve_static(handler):
     handler.send_header("Content-Type", mime)
     handler.send_header("Cache-Control", "no-store")
     handler.send_header("X-Content-Type-Options", "nosniff")
-    handler.send_header("X-Frame-Options", "DENY")
+    is_grounding_frame = target == "/webui/grounding-frame.html"
+    handler.send_header("X-Frame-Options", "SAMEORIGIN" if is_grounding_frame else "DENY")
     handler.send_header("Referrer-Policy", "no-referrer")
-    handler.send_header("Content-Security-Policy",
-        "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; "
-        "connect-src 'self'; img-src 'self' data:; frame-src 'self'; base-uri 'none'; "
-        "form-action 'self'; object-src 'none'; frame-ancestors 'none'")
+    if is_grounding_frame:
+        # Child is an HTTPS document (not srcdoc), with separate CSP and
+        # opaque sandbox origin. Inline Google CSS is allowed ONLY here.
+        # SHA256 pins the sole message-receiver script; Google HTML scripts
+        # and inline event handlers remain blocked.
+        handler.send_header("Content-Security-Policy",
+            "default-src 'none'; script-src 'sha256-zc5hdDJbtQatKY/ewR6HF/yNP802ZzkGbyRuIAwtskk='; "
+            "style-src 'unsafe-inline'; img-src https: data:; font-src https: data:; "
+            "connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'; "
+            "frame-ancestors 'self'")
+    else:
+        handler.send_header("Content-Security-Policy",
+            "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; "
+            "connect-src 'self'; img-src 'self' data:; frame-src 'self'; base-uri 'none'; "
+            "form-action 'self'; object-src 'none'; frame-ancestors 'none'")
     handler.send_header("Content-Length", str(len(content)))
     handler.end_headers()
     handler.wfile.write(content)
