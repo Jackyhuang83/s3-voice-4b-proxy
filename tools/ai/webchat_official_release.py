@@ -69,9 +69,11 @@ LOCKED_DEFINITIONS = (
 )
 GROUNDING_PATH = "webui/grounding-frame.html"
 GROUNDING_BLOB = "87abd2dae826faec29458885d5e5bf2a974c38c8"
+# Reviewed 64×64 solid blue PNG to verify actual visual understanding.
 PNG = ("data:image/png;base64,"
-       "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGOsmH2ZgYGB"
-       "iYGBgYGBAQAWlwHqdSfhyAAAAABJRU5ErkJggg==")
+       "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAUUlEQVR42u3PMQ0A"
+       "MAgAMJgG1OE/6JgKDpLWQbN64rIXxwkICAgICAgICAgICAgICAgICAgICAgICAgICA"
+       "gICAgICAgICAgICAgICAgICAgICAgICAgICAjs+1Y6AdR9R7r8AAAAAElFTkSuQmCC")
 
 
 class Blocked(RuntimeError):
@@ -559,8 +561,8 @@ try:
     payload = json.dumps({
         "model": MODEL, "messages": [{"role":"user",
             "content":"Use your hosted web search to locate a recent scientific news "
-                      "article, provide a real HTTPS source, and briefly "
-                      "describe the attached blue 2x2 image."}],
+                      "article, provide a real HTTPS source, and identify "
+                      "the dominant color in the attached image."}],
         "search": True, "image_data": PNG
     }).encode("utf-8")
     con.request("POST", "/webui/api/chat", body=payload, headers={
@@ -570,6 +572,7 @@ try:
     if stream.status != 200 or "text/event-stream" not in stream.getheader("Content-Type",""):
         sys.exit(15)
     text_ok = source_ok = done_ok = False
+    image_ok = False
     total = 0
     for line in stream:
         total += len(line)
@@ -584,24 +587,30 @@ try:
         event = json.loads(data)
         if not isinstance(event,dict) or event.get("error"):
             sys.exit(16)
-        text_ok |= isinstance(event.get("delta"),str) and bool(event["delta"].strip())
+        if isinstance(event.get("delta"), str):
+            text_ok |= bool(event["delta"].strip())
+            image_ok |= any(color in event["delta"].lower()
+                            for color in ("blue", "蓝", "青色"))
+
         sources = event.get("sources",[])
         source_ok |= any(isinstance(x,dict) and
                          isinstance(x.get("url"),str) and
                          x["url"].startswith("https://") for x in sources)
-    if not (text_ok and source_ok and done_ok):
+    if not (text_ok and source_ok and done_ok and image_ok):
         sys.exit(17)
     print("WEBCHAT_OWNER_AUTH_SEARCH_IMAGE_SSE_PASS",flush=True)
 finally:
+    con.close()
     if cookie:
         try:
-            con.request("POST", "/webui/api/logout", body=b"{}", headers={
+            bye = http.client.HTTPConnection("127.0.0.1", port, timeout=8)
+            bye.request("POST", "/webui/api/logout", body=b"{}", headers={
                 "Origin":origin,"Cookie":cookie,
                 "Content-Type":"application/json"})
-            con.getresponse().read()
+            bye.getresponse().read()
+            bye.close()
         except Exception:
             pass
-    con.close()
 """
     # The argument is always a strict model ID string, never a secret.
     code = code.replace("__MODEL__", json.dumps(selected)).replace(
@@ -615,7 +624,8 @@ finally:
         raise Blocked("G3_OWNER_AUTH_CHAT_SSE_TIMEOUT_OR_UNAVAILABLE")
     if (proc.returncode != 0 or
             b"WEBCHAT_OWNER_AUTH_SEARCH_IMAGE_SSE_PASS" not in proc.stdout):
-        raise Blocked("G3_OWNER_AUTH_CHAT_SSE_NOT_PASSED")
+        raise Blocked("G3_OWNER_AUTH_CHAT_SSE_NOT_PASSED:CODE_" +
+                      str(proc.returncode))
     print("WEBCHAT_OWNER_AUTH_SEARCH_IMAGE_SSE_PASS", flush=True)
 
 
