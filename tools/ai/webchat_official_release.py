@@ -69,9 +69,11 @@ LOCKED_DEFINITIONS = (
 )
 GROUNDING_PATH = "webui/grounding-frame.html"
 GROUNDING_BLOB = "87abd2dae826faec29458885d5e5bf2a974c38c8"
+# Reviewed 64×64 solid blue PNG to verify actual visual understanding.
 PNG = ("data:image/png;base64,"
-       "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGOsmH2ZgYGB"
-       "iYGBgYGBAQAWlwHqdSfhyAAAAABJRU5ErkJggg==")
+       "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAUUlEQVR42u3PMQ0A"
+       "MAgAMJgG1OE/6JgKDpLWQbN64rIXxwkICAgICAgICAgICAgICAgICAgICAgICAgICA"
+       "gICAgICAgICAgICAgICAgICAgICAgICAgICAjs+1Y6AdR9R7r8AAAAAElFTkSuQmCC")
 
 
 class Blocked(RuntimeError):
@@ -80,7 +82,11 @@ class Blocked(RuntimeError):
 
 def gate(value):
     if not value:
-        raise Blocked("RELEASE_SAFETY_GATE_FAILED")
+        # Pinpoint the failed safety condition without printing source, keys,
+        # model responses or the owner's private configuration.
+        caller = sys._getframe(1)
+        raise Blocked("RELEASE_SAFETY_GATE_FAILED:" +
+                      caller.f_code.co_name + ":" + str(caller.f_lineno))
 
 
 def load(path, name):
@@ -505,6 +511,125 @@ def restore(pub, old, catalog, inode, guards, identities, original_version):
     print("WEBCHAT_AUTO_ROLLBACK_PASS", flush=True)
 
 
+
+def verify_owner_chat_sse(pub, selected):
+    """One actual owner-authenticated model+vision+search SSE round trip.
+
+    Runs INSIDE the existing private Auth container: no new port, sidecar,
+    copied secrets, browser account, or Cloudflare route. It reads the already
+    configured owner secret only from that container's process environment.
+    Failures are redacted before returning to the VPS console.
+    """
+    gate(isinstance(selected, str) and 1 <= len(selected) <= 100 and
+         re.fullmatch(r"[A-Za-z0-9_-]+", selected))
+    code = r"""
+import http.client, json, os, sys
+MODEL = __MODEL__
+PNG = __PNG__
+origin = os.environ.get("S3_WEBUI_ORIGIN", "")
+secret = os.environ.get("S3_WEBUI_OWNER_SECRET", "")
+port = int(os.environ.get("S3_WEBUI_PORT", "19011"))
+if not (origin.startswith("https://") and len(secret) >= 32):
+    sys.exit(11)
+
+con = http.client.HTTPConnection("127.0.0.1", port, timeout=135)
+cookie = None
+try:
+    con.request("GET", "/webui/api/models")
+    denied = con.getresponse()
+    denied.read()
+    if denied.status != 401:
+        sys.exit(12)
+
+    body = json.dumps({"secret":secret}).encode("utf-8")
+    con.request("POST", "/webui/api/login", body=body,
+                headers={"Origin":origin,"Content-Type":"application/json"})
+    login = con.getresponse()
+    cookie = login.getheader("Set-Cookie","").split(";",1)[0]
+    login.read()
+    if login.status != 200 or "=" not in cookie:
+        sys.exit(13)
+
+    con.request("GET", "/webui/api/models", headers={"Cookie":cookie})
+    listing = con.getresponse()
+    catalog = json.loads(listing.read(20000))
+    if listing.status != 200 or not any(
+            m.get("id") == MODEL and m.get("web_search") is True
+            and m.get("vision") is True for m in catalog.get("models",[])):
+        sys.exit(14)
+
+    payload = json.dumps({
+        "model": MODEL, "messages": [{"role":"user",
+            "content":"Use your hosted web search to locate a recent scientific news "
+                      "article, provide a real HTTPS source, and identify "
+                      "the dominant color in the attached image."}],
+        "search": True, "image_data": PNG
+    }).encode("utf-8")
+    con.request("POST", "/webui/api/chat", body=payload, headers={
+        "Origin":origin,"Cookie":cookie,"Content-Type":"application/json",
+        "Accept":"text/event-stream"})
+    stream = con.getresponse()
+    if stream.status != 200 or "text/event-stream" not in stream.getheader("Content-Type",""):
+        sys.exit(15)
+    text_ok = source_ok = done_ok = False
+    deltas = []
+    total = 0
+    for line in stream:
+        total += len(line)
+        if total > 400000:
+            break
+        if not line.startswith(b"data:"):
+            continue
+        data = line[5:].strip()
+        if data == b"[DONE]":
+            done_ok = True
+            break
+        event = json.loads(data)
+        if not isinstance(event,dict) or event.get("error"):
+            sys.exit(16)
+        if isinstance(event.get("delta"), str):
+            text_ok |= bool(event["delta"].strip())
+            deltas.append(event["delta"])
+
+        sources = event.get("sources",[])
+        source_ok |= any(isinstance(x,dict) and
+                         isinstance(x.get("url"),str) and
+                         x["url"].startswith("https://") for x in sources)
+    image_text = "".join(deltas).lower()
+    image_ok = any(color in image_text for color in ("blue", "蓝", "青色"))
+    if not (text_ok and source_ok and done_ok and image_ok):
+        sys.exit(17)
+    print("WEBCHAT_OWNER_AUTH_SEARCH_IMAGE_SSE_PASS",flush=True)
+finally:
+    con.close()
+    if cookie:
+        try:
+            bye = http.client.HTTPConnection("127.0.0.1", port, timeout=8)
+            bye.request("POST", "/webui/api/logout", body=b"{}", headers={
+                "Origin":origin,"Cookie":cookie,
+                "Content-Type":"application/json"})
+            bye.getresponse().read()
+            bye.close()
+        except Exception:
+            pass
+"""
+    # The argument is always a strict model ID string, never a secret.
+    code = code.replace("__MODEL__", json.dumps(selected)).replace(
+        "__PNG__", json.dumps(PNG))
+    try:
+        proc = subprocess.run(
+            ["docker", "exec", "-i", pub.AUTH, "python3", "-B", "-"],
+            input=code.encode("utf-8"), capture_output=True, timeout=160,
+            check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        raise Blocked("G3_OWNER_AUTH_CHAT_SSE_TIMEOUT_OR_UNAVAILABLE")
+    if (proc.returncode != 0 or
+            b"WEBCHAT_OWNER_AUTH_SEARCH_IMAGE_SSE_PASS" not in proc.stdout):
+        raise Blocked("G3_OWNER_AUTH_CHAT_SSE_NOT_PASSED:CODE_" +
+                      str(proc.returncode))
+    print("WEBCHAT_OWNER_AUTH_SEARCH_IMAGE_SSE_PASS", flush=True)
+
+
 def main():
     gate(os.geteuid() == 0)
     pub = load_existing_publisher()
@@ -522,7 +647,15 @@ def main():
              pub.git_blob(frame.read_bytes()) == GROUNDING_BLOB)
         pub.verify({f: (pub.WEBUI / f).read_bytes() for f in ("index.html","app.css","app.js")})
         verify_grounding_frame(pub, frame.read_bytes())
+        existing = json.loads(MODELS.read_bytes())
+        ready = [entry["id"] for entry in existing if
+                 entry.get("web_search", "off") != "off" and entry.get("vision") is True]
+        if not ready:
+            raise Blocked("G3_NO_PREVIOUSLY_VERIFIED_MODEL_CAPABILITY")
+        print("WEBCHAT_RELEASE_GATE=AUTHENTICATED_MODEL_E2E", flush=True)
+        verify_owner_chat_sse(pub, ready[0])
         print("WEBCHAT_OFFICIAL_FEATURE_ALREADY_DEPLOYED_PASS", flush=True)
+        print("WEBCHAT_G3_AUTOMATED_ACCEPTANCE_PASS", flush=True)
         return
     reviewed = approved_baseline(pub, live)
     gate(not frame.exists() and not frame.is_symlink())
@@ -599,10 +732,13 @@ def main():
         gate(version(pub) == final_version and protected(pub) == guards)
         gate(pub.git_blob(frame.read_bytes()) == GROUNDING_BLOB)
         gate(MODELS.read_bytes() == upgraded)
+        print("WEBCHAT_RELEASE_GATE=AUTHENTICATED_MODEL_E2E", flush=True)
+        verify_owner_chat_sse(pub, verified[0][0])
         print("WEBCHAT_OFFICIAL_FEATURE_HTTP_PASS", flush=True)
         print("WEBCHAT_AUTH_ONLY_RESTART_A03_A04_GATEWAY_VOICE_UNCHANGED_PASS", flush=True)
         print("WEBCHAT_BACKUP_PATH=" + str(backup), flush=True)
         print("WEBCHAT_OFFICIAL_RELEASE_SUCCESS", flush=True)
+        print("WEBCHAT_G3_AUTOMATED_ACCEPTANCE_PASS", flush=True)
     except Exception:
         if changed:
             try:

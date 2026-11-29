@@ -1,10 +1,12 @@
 """Mock-only production release tests. No real Docker, GitHub, credentials, or API spend."""
+import base64
 import hashlib
 import importlib.util
 import json
 from pathlib import Path
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -14,6 +16,7 @@ spec = importlib.util.spec_from_file_location(
 release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
 REAL_FRAME_VERIFY = release.verify_grounding_frame
+REAL_OWNER_CHAT_SSE = release.verify_owner_chat_sse
 spec = importlib.util.spec_from_file_location(
     "webchat_text", ROOT / "tools/ai/webui_text.py")
 new_model = importlib.util.module_from_spec(spec)
@@ -122,6 +125,7 @@ class MockRelease(unittest.TestCase):
                                       ["git", "show", commit + ":tools/ai/webui_text.py"],
                                       cwd=ROOT)),
             mock.patch.object(release, "live_canary", return_value=True),
+            mock.patch.object(release, "verify_owner_chat_sse", return_value=None),
             mock.patch.object(release, "verify_grounding_frame", return_value=None),
             mock.patch.object(release.os, "geteuid", return_value=0),
         ]
@@ -234,6 +238,52 @@ class MockRelease(unittest.TestCase):
         self.assertEqual(promoted[0]["web_search"], "openai_responses")
         self.assertTrue(promoted[0]["vision"])
         self.assertEqual(self.pub.restarts, 1)
+
+    def test_real_64px_image_canary_bytes(self):
+        img = base64.b64decode(release.PNG.split(",", 1)[1], validate=True)
+        self.assertEqual(img[:8], b"\x89PNG\r\n\x1a\n")
+        self.assertEqual(img[16:24],
+                         b"\x00\x00\x00@\x00\x00\x00@")
+        self.assertLess(len(img), 1024)
+
+    def test_one_shot_owner_sse_probe_never_exposes_secret(self):
+        fake = SimpleNamespace(returncode=0,
+            stdout=b"WEBCHAT_OWNER_AUTH_SEARCH_IMAGE_SSE_PASS\n",
+            stderr=b"")
+        with mock.patch.object(release.subprocess, "run", return_value=fake) as run:
+            REAL_OWNER_CHAT_SSE(self.pub, "DeepSeek")
+            self.assertEqual(run.call_count, 1)
+            args = run.call_args
+            self.assertEqual(args.args[0][:4],
+                             ["docker", "exec", "-i", self.pub.AUTH])
+            script = args.kwargs["input"]
+            compile(script.decode("utf-8"), "real_owner_smoke", "exec")
+            self.assertIn(b"S3_WEBUI_OWNER_SECRET", script)
+            self.assertIn(b"DeepSeek", script)
+            self.assertNotIn(FAKE_KEY.encode(), script)
+            self.assertEqual(args.kwargs["timeout"], 160)
+        for ret in (1, 12):
+            with mock.patch.object(release.subprocess, "run",
+                                   return_value=SimpleNamespace(
+                                       returncode=ret, stdout=b"", stderr=b"secret")):
+                with self.assertRaisesRegex(release.Blocked,
+                                            "G3_OWNER_AUTH_CHAT_SSE_NOT_PASSED"):
+                    REAL_OWNER_CHAT_SSE(self.pub, "DeepSeek")
+
+    def test_owner_sse_failure_rolls_back_original_webui(self):
+        original = {p: (self.base / "src" / p).read_bytes()
+                    for p in release.OLD}
+        with mock.patch.object(release, "verify_owner_chat_sse",
+                               side_effect=release.Blocked(
+                                   "G3_OWNER_AUTH_CHAT_SSE_NOT_PASSED")):
+            with self.assertRaisesRegex(release.Blocked,
+                                        "G3_OWNER_AUTH_CHAT_SSE_NOT_PASSED"):
+                release.main()
+        for p, data in original.items():
+            self.assertEqual((self.base / "src" / p).read_bytes(), data)
+        self.assertEqual(self.pub.restarts, 2)
+        self.assertFalse((self.pub.WEBUI / "grounding-frame.html").exists())
+        self.assertEqual(self.private.read_bytes(), self.catalog)
 
     def test_success_one_restart_and_ui_backend_catalog(self):
         release.main()
@@ -375,6 +425,10 @@ class MockRelease(unittest.TestCase):
     def test_idempotent_on_reviewed_new_sources(self):
         for path, data in self.new.items():
             (self.base / "src" / path).write_bytes(data)
+        existing = json.loads(self.catalog)
+        existing[0]["web_search"] = "deepseek"
+        existing[0]["vision"] = True
+        self.private.write_text(json.dumps(existing))
         release.main()
         self.assertEqual(self.pub.restarts, 0)
 
