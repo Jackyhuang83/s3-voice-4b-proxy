@@ -1,4 +1,5 @@
 """Mock-only production release tests. No real Docker, GitHub, credentials, or API spend."""
+import base64
 import hashlib
 import importlib.util
 import json
@@ -238,6 +239,13 @@ class MockRelease(unittest.TestCase):
         self.assertTrue(promoted[0]["vision"])
         self.assertEqual(self.pub.restarts, 1)
 
+    def test_real_64px_image_canary_bytes(self):
+        img = base64.b64decode(release.PNG.split(",", 1)[1], validate=True)
+        self.assertEqual(img[:8], b"\x89PNG\r\n\x1a\n")
+        self.assertEqual(img[16:24],
+                         b"\x00\x00\x00@\x00\x00\x00@")
+        self.assertLess(len(img), 1024)
+
     def test_one_shot_owner_sse_probe_never_exposes_secret(self):
         fake = SimpleNamespace(returncode=0,
             stdout=b"WEBCHAT_OWNER_AUTH_SEARCH_IMAGE_SSE_PASS\n",
@@ -249,6 +257,7 @@ class MockRelease(unittest.TestCase):
             self.assertEqual(args.args[0][:4],
                              ["docker", "exec", "-i", self.pub.AUTH])
             script = args.kwargs["input"]
+            compile(script.decode("utf-8"), "real_owner_smoke", "exec")
             self.assertIn(b"S3_WEBUI_OWNER_SECRET", script)
             self.assertIn(b"DeepSeek", script)
             self.assertNotIn(FAKE_KEY.encode(), script)
@@ -416,6 +425,10 @@ class MockRelease(unittest.TestCase):
     def test_idempotent_on_reviewed_new_sources(self):
         for path, data in self.new.items():
             (self.base / "src" / path).write_bytes(data)
+        existing = json.loads(self.catalog)
+        existing[0]["web_search"] = "deepseek"
+        existing[0]["vision"] = True
+        self.private.write_text(json.dumps(existing))
         release.main()
         self.assertEqual(self.pub.restarts, 0)
 
