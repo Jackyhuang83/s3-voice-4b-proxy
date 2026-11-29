@@ -189,6 +189,27 @@ def source_definitions(source):
     return result
 
 
+def immutable_top_level(source):
+    # Imports, assignments, docstrings and any executable module statements
+    # must be byte-independent AST-identical to the reviewed official output.
+    tree = ast.parse(source.decode("utf-8"))
+    return [ast.dump(node, include_attributes=False) for node in tree.body
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                     ast.ClassDef))]
+
+
+def safe_local_helpers(merged, official):
+    official_names = set(source_definitions(official))
+    for node in ast.parse(merged.decode("utf-8")).body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name not in official_names:
+            if (node.decorator_list or node.args.defaults or
+                    any(k is not None for k in node.args.kw_defaults)):
+                return False
+        elif isinstance(node, ast.ClassDef) and node.name not in official_names:
+            return False
+    return immutable_top_level(merged) == immutable_top_level(official)
+
+
 def run_three_way(local, ancestor, official):
     # All sources and candidates live in 0700 private temp dir, never in GitHub.
     with tempfile.TemporaryDirectory(prefix=".s3-three-way-", dir=str(PRIVATE)) as folder:
@@ -231,7 +252,8 @@ def reconcile_unknown_broker(pub, local, official):
         except (UnicodeError, SyntaxError, ValueError):
             continue
         # Refuse to modify official entrypoints or their policy/credentials.
-        if any(got.get(name) != expected[name] for name in LOCKED_DEFINITIONS):
+        if (any(got.get(name) != expected[name] for name in LOCKED_DEFINITIONS)
+                or not safe_local_helpers(merged, official)):
             continue
         # Any new local helper must survive byte-identical in the parsed AST.
         extra = set(local_defs) - set(base_defs)
