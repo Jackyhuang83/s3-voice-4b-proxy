@@ -328,7 +328,7 @@ def capability(entry):
         return "gemini_native"
     if ((url.hostname == "api.deepseek.com" and
          url.path.rstrip("/") in ("", "/v1")) or existing_proxy):
-        if model == "deepseek-flash":
+        if model in ("deepseek-flash", "deepseek-chat"):
             return "deepseek"
     if ((url.hostname == "api.openai.com" and
          url.path.rstrip("/") in ("", "/v1")) or existing_proxy):
