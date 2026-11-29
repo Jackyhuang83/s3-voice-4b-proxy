@@ -17,7 +17,7 @@ BASE = Path("/opt/s3-voice-webui")
 SRC = BASE / "src"
 PRIVATE = BASE / "private"
 MODELS = PRIVATE / "models.json"
-COMMIT = "1c330f382e8d51f50f013363b0fd81e4c53fc49b"
+COMMIT = "8e73cc6d680893c700c3328e43072471de49ba3b"
 REPO = "Jackyhuang83/s3-voice-4b-proxy"
 OLD_PUBLISH_COMMIT = "e11fa5c7dfa476ecb4497ed6372da1f3231744aa"
 OLD_PUBLISH_BLOB = "31a577588897629f71b07b58301fb67354f69db0"
@@ -30,9 +30,11 @@ OLD = {
 NEW = {
     "webui/index.html": "8456bc0a97f763c0fb6f6332a649777fca4cac9f",
     "webui/app.css": "d6010e4f83b0bb2e02af30288b235e324b473db1",
-    "webui/app.js": "3f76c3937ff88f4f126a8cf9c0e6f77fb1cb4aab",
-    "tools/ai/webui_text.py": "de89a8fa52b3d6f982ff386d7d2356d85e8ecbc7",
+    "webui/app.js": "e5f8150b83f94d2a2132fac124c255737c858ec0",
+    "tools/ai/webui_text.py": "fa9794f0f94b3fc4bf8dab4eab8801bf68231263",
 }
+GROUNDING_PATH = "webui/grounding-frame.html"
+GROUNDING_BLOB = "87abd2dae826faec29458885d5e5bf2a974c38c8"
 PNG = ("data:image/png;base64,"
        "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGOsmH2ZgYGB"
        "iYGBgYGBAQAWlwHqdSfhyAAAAABJRU5ErkJggg==")
@@ -95,7 +97,7 @@ def protected(pub):
 
 def get_sources(pub):
     files = {}
-    for path, expected in NEW.items():
+    for path, expected in {**NEW, GROUNDING_PATH: GROUNDING_BLOB}.items():
         uri = "https://raw.githubusercontent.com/" + REPO + "/" + COMMIT + "/" + path
         req = urllib.request.Request(uri, headers={"User-Agent": "S3-Voice-Reviewed-Release"})
         with urllib.request.urlopen(req, timeout=25) as response:
@@ -104,6 +106,9 @@ def get_sources(pub):
         gate(0 < len(content) <= 100000 and pub.git_blob(content) == expected)
         files[path] = content
     compile(files["tools/ai/webui_text.py"].decode("utf-8"), "webui_text.py", "exec")
+    gate(b"/webui/grounding-frame.html" in files["webui/app.js"])
+    gate(b"zc5hdDJbtQatKY/ewR6HF/yNP802ZzkGbyRuIAwtskk=" in files["tools/ai/webui_text.py"])
+    gate(b'kind!=="s3-google-grounding"' in files[GROUNDING_PATH])
     for marker in (b'id="imageButton"', b'id="searchButton"',
                    b'id="messageInput"', b'id="voiceButton"',
                    b'/webui/audio-ui.mjs'):
@@ -245,7 +250,53 @@ def publish_ui(pub, name, data):
         pub.atomic_publish(name, data)
 
 
+def publish_grounding_frame(pub, data):
+    target = pub.WEBUI / "grounding-frame.html"
+    gate(not target.exists() and not target.is_symlink())
+    fd, filename = tempfile.mkstemp(prefix=".s3-grounding-", dir=str(pub.WEBUI))
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(filename, 0o644)
+        os.replace(filename, target)
+    finally:
+        if os.path.exists(filename):
+            os.unlink(filename)
+    gate(target.is_file() and pub.git_blob(target.read_bytes()) == GROUNDING_BLOB)
+
+
+def verify_grounding_frame(pub, expected):
+    # HTTP verification runs via the existing owner's Auth container/network.
+    # No extra published port, new container, or Cloudflare modification.
+    code = b"""
+import hashlib, http.client, json
+c = http.client.HTTPConnection("s3-voice-webui-gateway", 8080, timeout=7)
+try:
+    c.request("GET", "/webui/grounding-frame.html")
+    r = c.getresponse()
+    raw = r.read(100001)
+    print(json.dumps({"status":r.status,"sha256":hashlib.sha256(raw).hexdigest(),
+                      "csp":r.getheader("Content-Security-Policy",""),
+                      "xfo":r.getheader("X-Frame-Options","")}))
+finally:
+    c.close()
+"""
+    output = pub.run(["docker", "exec", "-i", pub.AUTH, "python3", "-B", "-"],
+                     input_data=code, timeout=35)
+    result = json.loads(output.decode("utf-8"))
+    gate(result["status"] == 200 and result["sha256"] == hashlib.sha256(expected).hexdigest())
+    gate(result["xfo"] == "SAMEORIGIN")
+    gate("style-src 'unsafe-inline'" in result["csp"])
+    gate("script-src 'sha256-zc5hdDJbtQatKY/ewR6HF/yNP802ZzkGbyRuIAwtskk='" in result["csp"])
+
+
 def restore(pub, old, catalog, inode, guards, identities):
+    frame = pub.WEBUI / "grounding-frame.html"
+    if frame.is_file() and not frame.is_symlink():
+        gate(pub.git_blob(frame.read_bytes()) == GROUNDING_BLOB)
+        frame.unlink()
     atomic_code(SRC / "tools/ai/webui_text.py", old["tools/ai/webui_text.py"])
     for name in ("app.css", "app.js", "index.html"):
         publish_ui(pub, name, old["webui/" + name])
@@ -269,10 +320,15 @@ def main():
              not m.get("RW", True) for m in mounts))
     live = version(pub)
     gate(live in (OLD, NEW))
+    frame = pub.WEBUI / "grounding-frame.html"
     if live == NEW:
+        gate(frame.is_file() and not frame.is_symlink() and
+             pub.git_blob(frame.read_bytes()) == GROUNDING_BLOB)
         pub.verify({f: (pub.WEBUI / f).read_bytes() for f in ("index.html","app.css","app.js")})
+        verify_grounding_frame(pub, frame.read_bytes())
         print("WEBCHAT_OFFICIAL_FEATURE_ALREADY_DEPLOYED_PASS", flush=True)
         return
+    gate(not frame.exists() and not frame.is_symlink())
     catalog, inode = private_catalog()
     identities = pub.runtime_identities()
     guards = protected(pub)
@@ -321,6 +377,7 @@ def main():
         gate(pub.runtime_identities() == identities and protected(pub) == guards)
         changed = True
         atomic_code(SRC / "tools/ai/webui_text.py", files["tools/ai/webui_text.py"])
+        publish_grounding_frame(pub, files[GROUNDING_PATH])
         write_catalog(upgraded, inode)
         # Reload the compatible backend FIRST; while loading, the public
         # static UI still has the old working controls. Switch HTML last.
@@ -328,8 +385,10 @@ def main():
         for name in ("app.css", "app.js", "index.html"):
             publish_ui(pub, name, new_ui[name])
         pub.verify(new_ui, wait_seconds=24)
+        verify_grounding_frame(pub, files[GROUNDING_PATH])
         runtime(pub, identities)
         gate(version(pub) == NEW and protected(pub) == guards)
+        gate(pub.git_blob(frame.read_bytes()) == GROUNDING_BLOB)
         gate(MODELS.read_bytes() == upgraded)
         print("WEBCHAT_OFFICIAL_FEATURE_HTTP_PASS", flush=True)
         print("WEBCHAT_AUTH_ONLY_RESTART_A03_A04_GATEWAY_VOICE_UNCHANGED_PASS", flush=True)
