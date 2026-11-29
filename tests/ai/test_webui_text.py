@@ -131,6 +131,18 @@ class WebUITextTests(unittest.TestCase):
             self.assertIn(expected,headers.get("Content-Type",""))
             self.assertIn("default-src 'none'",headers.get("Content-Security-Policy",""))
             self.assertIn(b"webui" if path.endswith(".js") else b"",body.lower())
+        status,headers,body=self.call("GET","/webui/grounding-frame.html")
+        self.assertEqual(200,status)
+        self.assertEqual("SAMEORIGIN",headers.get("X-Frame-Options"))
+        self.assertIn("style-src 'unsafe-inline'",headers.get("Content-Security-Policy",""))
+        self.assertIn("script-src 'sha256-",headers.get("Content-Security-Policy",""))
+        self.assertIn(b's3-google-grounding',body)
+        for path in ("/webui/","/webui/app.js"):
+            _,h,_=self.call("GET",path)
+            self.assertIn("frame-src 'self'",h.get("Content-Security-Policy",""))
+            self.assertNotIn("'unsafe-inline'",h.get("Content-Security-Policy",""))
+            self.assertEqual("DENY",h.get("X-Frame-Options"))
+        self.assertEqual(404,self.call("GET","/webui/grounding-frame.html?x=1")[0])
         self.assertEqual(302,self.call("GET","/webui")[0])
         self.assertEqual(404,self.call("GET","/webui/../etc/passwd")[0])
 

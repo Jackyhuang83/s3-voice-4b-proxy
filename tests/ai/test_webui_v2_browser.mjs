@@ -14,11 +14,18 @@ const CONTENT_TYPES = {
   ".mjs":"text/javascript; charset=utf-8"
 };
 
-function reply(res, status, body, type="application/json; charset=utf-8") {
+const parentCsp = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'; frame-ancestors 'none'";
+const frameCsp = "default-src 'none'; script-src 'sha256-zc5hdDJbtQatKY/ewR6HF/yNP802ZzkGbyRuIAwtskk='; style-src 'unsafe-inline'; img-src https: data:; font-src https: data:; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'; frame-ancestors 'self'";
+function reply(res, status, body, type="application/json; charset=utf-8", path="") {
+  const isFrame = path === "/webui/grounding-frame.html";
+  const isStatic = path.startsWith("/webui/") && !path.includes("/api/");
   res.writeHead(status,{
     "Content-Type":type,
     "Cache-Control":"no-store",
-    "Access-Control-Allow-Origin":"*"
+    ...(isStatic ? {
+      "Content-Security-Policy":isFrame ? frameCsp : parentCsp,
+      "X-Frame-Options":isFrame ? "SAMEORIGIN" : "DENY"
+    } : {})
   });
   res.end(body);
 }
@@ -38,7 +45,7 @@ const server = createServer((req, res) => {
   if (pathname === "/webui/api/chat" && req.method === "POST") {
     res.writeHead(200,{"Content-Type":"text/event-stream; charset=utf-8",
       "Cache-Control":"no-store"});
-    const googleSuggestions = '<div>Google Search suggestion <a href="https://news.example/test" target="_blank">新闻</a></div><script>window.parent.__injected=true</script>';
+    const googleSuggestions = '<style>.google-test-chip{color:rgb(12, 96, 160)!important}</style><div class="google-test-chip">Google Search suggestion <a href="https://news.example/test" target="_blank">新闻</a></div><script>window.parent.__injected=true</script>';
     return res.end('data: {"delta":"浏览器测试答复"}\n\n'
       + 'data: ' + JSON.stringify({google_suggestions:googleSuggestions}) + '\n\n'
       + 'data: [DONE]\n\n');
@@ -56,7 +63,7 @@ const server = createServer((req, res) => {
   }
   try {
     const file = join(ROOT,"webui", normalize(relative));
-    return reply(res,200,readFileSync(file),CONTENT_TYPES[extname(file)]||"application/octet-stream");
+    return reply(res,200,readFileSync(file),CONTENT_TYPES[extname(file)]||"application/octet-stream", pathname);
   } catch {
     return reply(res,404,"Not Found","text/plain");
   }
@@ -163,12 +170,17 @@ try {
     const suggestion = page.locator("iframe.google-search-suggestions").first();
     await suggestion.waitFor({state:"attached"});
     assert.equal(await suggestion.getAttribute("sandbox"),
-      "allow-popups allow-popups-to-escape-sandbox",
-      "Google HTML must remain in a restricted cross-origin iframe");
+      "allow-scripts allow-popups allow-popups-to-escape-sandbox",
+      "Google HTML must remain in a restricted opaque-origin iframe");
+    assert.equal(await suggestion.getAttribute("src"),"/webui/grounding-frame.html");
     const suggestionsBody = page.frameLocator("iframe.google-search-suggestions").locator("body").first();
     await suggestionsBody.waitFor({state:"visible",timeout:5000});
     assert.match(await suggestionsBody.innerText(), /Google Search suggestion/,
       "Official search suggestions must actually render, not just create an empty frame");
+    const googleChipColor = await page.frameLocator("iframe.google-search-suggestions")
+      .locator(".google-test-chip").evaluate(node => getComputedStyle(node).color);
+    assert.equal(googleChipColor, "rgb(12, 96, 160)",
+      "Google's inline CSS must render inside isolated frame despite strict parent CSP");
     assert.equal(await page.evaluate(() => window.__injected),undefined,
       "Provider HTML may never execute in top-level WebChat");
     await page.screenshot({path:`test-results/webui-v2-${width}-chat.png`,fullPage:true});
