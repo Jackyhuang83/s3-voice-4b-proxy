@@ -21,3 +21,16 @@
 合并 PR #53 的新增发布器还需将其 `COMMIT/NEW` 字节哈希更新为 PR #54 的合并后不可变提交；**不能从开发分支运行未经固定的发布器**。任何用户的私人 API key 均不能离开 VPS 或传入 GitHub。官方模型名称根据已有私人配置核对，第三方 OpenAI 兼容网关不保证 `google_search`，不能自动启用。
 
 **PR 控制**：本次是原阶段的供应商兼容补充，集中一个 PR，不拆分；此前 P0 及 P1/P2 无重复工作。出现 CI 失败原 PR 修复。没有官方成熟方案时停止自研并陈述缺口。
+
+## 2026-11-29 P3 发布收尾：修复 CSP 及可验证的单次部署
+
+原 G0-G3 路线不新增阶段：G0 20%、G1 45%、G2 25%、G3 10%。PR #53、#54 已合并，不能继续在已合并 PR 上修改；本次仅用 **一个范围受限的 P3 修复 PR**，不重复 Google / GPT / DeepSeek 的原有模型对接。
+
+- **G0：** W3C CSP3 证实 srcdoc、blob、data 文档会继承嵌入页面 CSP；原 iframe 的 Google 官方内联 Search Suggestions CSS 被主界面 `style-src 'self'` 阻断。Google 官方要求显示搜索建议。成熟修复是浏览器标准 iframe sandbox + 单独的子页面 CSP，而不是把主页面改为 `unsafe-inline`。
+- **G1：** 新增一个极小静态子页面 `/webui/grounding-frame.html`，页面本身使用独立、精确哈希许可的接收脚本和仅在子页面允许的内联 CSS；`sandbox` 不含 `allow-same-origin`，官方建议内容只在子页面中显示。父页面没有在自己的 DOM 注入 Google HTML，`WebAuth` 登录代码、WebVoice、A03/A04、Cloudflare 均不修改。
+- **G2：** Chrome 浏览器 CI 在与生产相同的 CSP Header 下检查原有 375/430/768/1280 尺寸、WebChat SSE、图片、用户认证、Google CSS 实际生效、提供商恶意脚本不得污染顶层页面。新文件纳入不可变 SHA 校验和原有 release / rollback 模拟 CI。
+- **G3：** 生产仅使用原 `webchat_official_release.py` 的可逆单次发行流程。只允许原先完整字节的稳定版安装；必须先有真实可用的官方模型 API Key、一次新闻搜索与识图 canary 成功；备份私有模型文件，原位更新 Docker bind mount，单独重启 WebAuth，HTTP 读回 CSS/JS/子页、检查容器身份。失败回退原文件并删除新增静态子页，不修改 A03/A04/CF/WebVoice。
+- **执行门禁：** ChatGPT 当前仅连接 GitHub、无 VPS SSH/终端连接；不能把仓库合并或 CI 测试伪称 VPS 已上线。没有官方直连可用模型时停止、保留线上稳定版，禁止绕过安全门禁。
+- **验收区分：** 官方文档核实 ≠ GitHub CI ≠ 真实模型工具 + 图片验收 ≠ VPS HTTP/容器验收 ≠ iPhone Safari 最终体验。任何失败保留现有 UI v3。
+
+参考：https://www.w3.org/TR/CSP3/ ，https://aistudio.google.com/docs/google-search ，https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/frame-src 。
