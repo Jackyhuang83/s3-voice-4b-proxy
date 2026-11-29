@@ -13,6 +13,7 @@ spec = importlib.util.spec_from_file_location(
     "webchat_release", ROOT / "tools/ai/webchat_official_release.py")
 release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
+REAL_FRAME_VERIFY = release.verify_grounding_frame
 spec = importlib.util.spec_from_file_location(
     "webchat_text", ROOT / "tools/ai/webui_text.py")
 new_model = importlib.util.module_from_spec(spec)
@@ -91,6 +92,8 @@ class MockRelease(unittest.TestCase):
             target.write_bytes(data)
             self.new[path] = (ROOT / path).read_bytes()
             self.assertEqual(blob(self.new[path]), release.NEW[path])
+        self.new[release.GROUNDING_PATH] = (ROOT / release.GROUNDING_PATH).read_bytes()
+        self.assertEqual(blob(self.new[release.GROUNDING_PATH]), release.GROUNDING_BLOB)
         (self.base / "src" / "tools" / "ai" / "webui_v3_publish.py").write_text("# existing")
         self.catalog = json.dumps([{
             "id": "DeepSeek", "label": "DeepSeek",
@@ -112,10 +115,34 @@ class MockRelease(unittest.TestCase):
             mock.patch.object(release, "load_new", return_value=new_model),
             mock.patch.object(release, "get_sources", return_value=self.new),
             mock.patch.object(release, "live_canary", return_value=True),
+            mock.patch.object(release, "verify_grounding_frame", return_value=None),
             mock.patch.object(release.os, "geteuid", return_value=0),
         ]
         for patch in patches: patch.start()
         self.addCleanup(lambda: [p.stop() for p in reversed(patches)])
+
+    def test_dedicated_grounding_http_csp_verified(self):
+        frame = self.new[release.GROUNDING_PATH]
+        def headers(csp, xfo="SAMEORIGIN"):
+            return json.dumps({
+                "status": 200,
+                "sha256": hashlib.sha256(frame).hexdigest(),
+                "csp": csp,
+                "xfo": xfo,
+            }).encode()
+        good = ("default-src 'none'; script-src "
+                "'sha256-zc5hdDJbtQatKY/ewR6HF/yNP802ZzkGbyRuIAwtskk='; "
+                "style-src 'unsafe-inline'; frame-ancestors 'self'")
+        with mock.patch.object(self.pub, "run", return_value=headers(good)) as run:
+            REAL_FRAME_VERIFY(self.pub, frame)
+            self.assertEqual(run.call_args.args[0][:3], ["docker", "exec", "-i"])
+        with mock.patch.object(self.pub, "run", return_value=headers(good, "DENY")):
+            with self.assertRaises(release.Blocked):
+                REAL_FRAME_VERIFY(self.pub, frame)
+        with mock.patch.object(self.pub, "run", return_value=headers(
+                "script-src 'unsafe-inline'; style-src 'unsafe-inline'")):
+            with self.assertRaises(release.Blocked):
+                REAL_FRAME_VERIFY(self.pub, frame)
 
     def test_immutable_original_publisher_contract_is_pinned(self):
         self.assertEqual(
@@ -172,6 +199,8 @@ class MockRelease(unittest.TestCase):
         release.main()
         self.assertEqual(self.pub.restarts, 1)
         self.assertEqual(release.version(self.pub), release.NEW)
+        self.assertEqual((self.pub.WEBUI / "grounding-frame.html").read_bytes(),
+                         self.new[release.GROUNDING_PATH])
         updated = json.loads(self.private.read_bytes())
         self.assertTrue(updated[0]["vision"])
         self.assertEqual(updated[0]["web_search"], "deepseek")
@@ -211,6 +240,7 @@ class MockRelease(unittest.TestCase):
             release.main()
         self.assertEqual(self.pub.restarts, 2)
         self.assertEqual(release.version(self.pub), release.OLD)
+        self.assertFalse((self.pub.WEBUI / "grounding-frame.html").exists())
         self.assertEqual(self.private.read_bytes(), self.catalog)
         self.assertEqual(self.pub.runtime_identities()["s3-voice-ai-server"],
                          ("voice-id", "old"))
