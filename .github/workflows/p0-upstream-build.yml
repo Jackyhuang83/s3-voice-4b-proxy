@@ -2,12 +2,18 @@ name: P0 pinned upstream ESP32-S3 R8N16 build
 
 on:
   pull_request:
+    paths-ignore:
+      - ".github/workflows/security.yml"
   push:
     branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: gdgs-4b-p0-upstream-build-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   upstream-build:

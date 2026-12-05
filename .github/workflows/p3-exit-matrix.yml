@@ -2,12 +2,18 @@ name: P3-3 dual-protocol IPv4/IPv6 failure and release matrix
 
 on:
   pull_request:
+    paths-ignore:
+      - ".github/workflows/security.yml"
   push:
     branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: gdgs-4b-p3-exit-matrix-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   ipv6-uplink:

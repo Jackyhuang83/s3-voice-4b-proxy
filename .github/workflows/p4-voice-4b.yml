@@ -2,6 +2,8 @@ name: P4-1 Waveshare 4B Xiaozhi voice-first integration build
 
 on:
   pull_request:
+    paths-ignore:
+      - ".github/workflows/security.yml"
   push:
     branches: [main]
   workflow_dispatch:
@@ -9,11 +11,9 @@ on:
 permissions:
   contents: read
 
-# Rebuilding the 4B image is expensive; obsolete PR commits cannot be
-# accepted as evidence for the current HEAD. Keep only the latest run.
 concurrency:
-  group: p4-4b-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: gdgs-4b-p4-voice-4b-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   voice-4b-and-protocol-abi:

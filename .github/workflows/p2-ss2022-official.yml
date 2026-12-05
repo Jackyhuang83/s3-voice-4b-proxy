@@ -2,12 +2,18 @@ name: P2-3 SS2022 official server interoperability and fail-closed
 
 on:
   pull_request:
+    paths-ignore:
+      - ".github/workflows/security.yml"
   push:
     branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: gdgs-4b-p2-ss2022-official-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   ss2022-official:

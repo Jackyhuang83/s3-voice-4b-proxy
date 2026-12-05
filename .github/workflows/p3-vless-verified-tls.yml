@@ -2,12 +2,18 @@ name: P3-1 Verified VLESS ESP-TLS and no plaintext fallback
 
 on:
   pull_request:
+    paths-ignore:
+      - ".github/workflows/security.yml"
   push:
     branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: gdgs-4b-p3-vless-verified-tls-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   vless-tls:
